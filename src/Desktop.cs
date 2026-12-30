@@ -55,6 +55,7 @@ namespace Qige
         }
 #if QIGE_TEST
         internal static IntPtr MockList;
+        internal static bool MockHideIcons;
 #endif
         static readonly string[] ShellClasses={"Progman","WorkerW"};
         internal static IntPtr ShellList()
@@ -125,6 +126,7 @@ namespace Qige
         EventWaitHandle stop;
         Process watcher;
         readonly IntPtr list;
+        readonly uint shellPid;
         internal Rescue(IntPtr list)
         {
             this.list=list;
@@ -134,7 +136,7 @@ namespace Qige
             {
                 try
                 {
-                    Native.GetWindowThreadProcessId(list,out var shellPid);
+                    Native.GetWindowThreadProcessId(list,out shellPid);
                     watcher=Process.Start(new ProcessStartInfo(Integration.Exe,
                         "--guard "+Process.GetCurrentProcess().Id+" "+list.ToInt64()+" "+shellPid+" "+token)
                         {UseShellExecute=false,CreateNoWindow=true});
@@ -160,17 +162,43 @@ namespace Qige
                         ready.Set();
                         if(WaitHandle.WaitAny(new WaitHandle[]{stop,exited})==0)return 0;
                     }
-                    Native.GetWindowThreadProcessId(list,out var pid);
-                    if(shellPid==pid && list==Native.ShellList())Native.ShowWindowAsync(list,4);
+                    RestoreList(list,shellPid);
                 }
                 return 0;
             }
             catch {return 3;}
         }
+        static bool IconsHiddenByChoice()
+        {
+#if QIGE_TEST
+            return Native.MockHideIcons;
+#else
+            const string explorer=@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+            const string policy=@"\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+            try
+            {
+                return Equals(Registry.GetValue(explorer,"HideIcons",0),1) ||
+                       Equals(Registry.GetValue("HKEY_CURRENT_USER"+policy,"NoDesktop",0),1) ||
+                       Equals(Registry.GetValue("HKEY_LOCAL_MACHINE"+policy,"NoDesktop",0),1);
+            }
+            catch(Exception ex) when(ex is UnauthorizedAccessException || ex is System.Security.SecurityException || ex is IOException)
+            {
+                return false;
+            }
+#endif
+        }
+        static void RestoreList(IntPtr list,uint shellPid)
+        {
+            if(list==IntPtr.Zero || shellPid==0 || list!=Native.ShellList())return;
+            Native.GetWindowThreadProcessId(list,out var pid);
+            if(pid!=shellPid || IconsHiddenByChoice())return;
+            // Queue the show even if an earlier asynchronous hide is still pending.
+            Native.ShowWindowAsync(list,4);
+        }
         public void Dispose()
         {
-            if(list==Native.ShellList())Native.ShowWindowAsync(list,4);
-            stop.Set();stop.Dispose();watcher.Dispose();
+            try { RestoreList(list,shellPid); }
+            finally { stop.Set();stop.Dispose();watcher.Dispose(); }
         }
         internal bool Running=>!watcher.HasExited;
     }
@@ -218,7 +246,9 @@ namespace Qige
                 parent=view;list=shell;
                 try
                 {
-                    if(Native.VisibleStyle(list))guard=new Rescue(list);
+                    // The previous desktop manager may have left Explorer's list hidden.
+                    // Arm recovery even then, and recheck the user's preference on exit.
+                    guard=new Rescue(list);
                     source=CreateChild(view,pt.X,pt.Y,monitor.Width,monitor.Height,makeBoard());
                     area=monitor;
                 }
@@ -231,12 +261,8 @@ namespace Qige
                     throw new InvalidOperationException("主屏工作区正在变化");
                 area=monitor;
             }
-            if(guard!=null && !guard.Running)throw new InvalidOperationException("桌面恢复保护已退出。");
-            if(Native.VisibleStyle(list))
-            {
-                if(guard==null)guard=new Rescue(list);
-                Native.ShowWindowAsync(list,0);
-            }
+            if(!guard.Running)throw new InvalidOperationException("桌面恢复保护已退出。");
+            if(Native.VisibleStyle(list))Native.ShowWindowAsync(list,0);
         }
         public void Dispose()
         {

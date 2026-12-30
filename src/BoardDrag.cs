@@ -25,8 +25,8 @@ namespace Qige
             {
                 this.board=board;this.grab=grab;
                 Outline.RenderTransform=position;
-                Icon=new Image{Source=image,Width=size,Height=size,Opacity=.82,
-                    IsHitTestVisible=false,RenderTransform=pointer};
+                Icon=TileImage(image,size);
+                Icon.Opacity=.82;Icon.IsHitTestVisible=false;Icon.RenderTransform=pointer;
                 Panel.SetZIndex(Outline,102);Panel.SetZIndex(Icon,103);
                 board.canvas.Children.Add(Outline);board.canvas.Children.Add(Icon);
             }

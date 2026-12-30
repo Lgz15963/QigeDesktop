@@ -96,14 +96,40 @@ namespace Qige
                     }
                 }
                 Check(Visible(true),"normal exit did not restore list");
+                // Explorer can have a hidden list left behind by a previous desktop manager.
+                Native.ShowWindowAsync(list,0);
+                Check(Visible(false),"could not reproduce a pre-hidden shell list");
+                using(var host=new DesktopHost(()=>new Border()))
+                {
+                    host.Sync(owner.Area);Pump();
+                    Check(host.Attached && !Native.VisibleStyle(list),"inherited list must stay hidden during takeover");
+                }
+                Check(Visible(true),"normal exit did not restore the inherited hidden list");
                 using(var crashed=RunHelper("--abandon "+list.ToInt64()))
                     Check(crashed.WaitForExit(8000) && crashed.ExitCode==0,"unable to simulate abandoned desktop");
                 Check(Visible(true),"guard failed to recover after host disappeared");
-                Console.WriteLine("PASS  private cross-process shell, negative offsets, normal exit and crash recovery");
+                Native.ShowWindowAsync(list,0);
+                Check(Visible(false),"could not prepare inherited hidden list for crash test");
+                using(var crashed=RunHelper("--abandon "+list.ToInt64()))
+                    Check(crashed.WaitForExit(8000) && crashed.ExitCode==0,"unable to simulate an abandoned inherited list");
+                Check(Visible(true),"guard failed on an inherited hidden shell list");
+                Native.MockHideIcons=true;
+                Native.ShowWindowAsync(list,0);
+                Check(Visible(false),"could not prepare hidden-by-choice list");
+                using(var host=new DesktopHost(()=>new Border()))host.Sync(owner.Area);
+                Thread.Sleep(100);
+                Check(!Native.VisibleStyle(list),"exit overrode the user's hide-icons setting");
+                using(var host=new DesktopHost(()=>new Border()))
+                {
+                    host.Sync(owner.Area);
+                    Native.MockHideIcons=false;
+                }
+                Check(Visible(true),"exit ignored the updated show-icons setting");
+                Console.WriteLine("PASS  private cross-process shell, offsets, inherited hidden list, user preference, normal and crash recovery");
             }
             finally
             {
-                Native.MockList=IntPtr.Zero;
+                Native.MockHideIcons=false;Native.MockList=IntPtr.Zero;
                 stop.Set();helper.WaitForExit(4000);
             }
         }
@@ -267,6 +293,8 @@ namespace Qige
             Check(Near(Canvas.GetLeft(frame),box.X*model.CellWidth+BoxDrag.Gap/2) && frame.RenderTransform.Value.IsIdentity && frame.Child.CacheMode==null,"cancel did not restore position");
             var p=new Point(box.X*model.CellWidth+40,box.Y*94+40);
             var drag=new Board.ItemDrag(board,Ui.Logo,36,new Vector(-8,-9));
+            Check(drag.Icon.SnapsToDevicePixels && RenderOptions.GetBitmapScalingMode(drag.Icon)==BitmapScalingMode.HighQuality,
+                  "drag preview must keep desktop icon quality");
             drag.Move(p);Pump();
             Check(drag.Outline.Background==null && drag.Outline.BorderBrush!=null && !drag.Outline.IsHitTestVisible &&
                 Near(drag.Outline.Width,frame.Width) && Near(drag.Outline.Height,frame.Height),"drop hint must only outline the target");
@@ -506,6 +534,21 @@ namespace Qige
             int iconCount=catalog.Count(e=>Catalog.Icon(e)!=null);
             Console.WriteLine("READ  shell icons="+iconCount+" elapsed="+watch.ElapsedMilliseconds+" ms");
             Check(iconCount>0 || catalog.Count==0,"no real desktop icons");
+            var bitmaps=catalog.Select(Catalog.Icon).OfType<BitmapSource>().ToList();
+            Console.WriteLine("READ  icon pixels "+string.Join(", ",bitmaps.GroupBy(b=>b.PixelWidth).Select(g=>g.Key+"px x "+g.Count())));
+            Check(bitmaps.All(b=>b.IsFrozen && b.PixelHeight==b.PixelWidth),"expected frozen square shell icons");
+            Check(catalog.All(e=>ReferenceEquals(Catalog.Icon(e),Catalog.Icon(e))),"repeat icon requests must reuse the cache");
+            var systemIcon=Catalog.Icon(Program.Samples().First()) as BitmapSource;
+            Check(systemIcon!=null && systemIcon.PixelWidth>=48,"system icon used a small shell image");
+            int stride=systemIcon.PixelWidth*4;
+            var pixels=new byte[stride*systemIcon.PixelHeight];
+            new FormatConvertedBitmap(systemIcon,PixelFormats.Bgra32,null,0).CopyPixels(pixels,stride,0);
+            var alpha=Enumerable.Range(0,pixels.Length/4).Select(i=>pixels[i*4+3]);
+            Check(alpha.Any(a=>a==0) && alpha.Any(a=>a>200),"shell icon lost its alpha channel");
+            Catalog.RefreshIcons();
+            var refreshed=Catalog.Icon(Program.Samples().First()) as BitmapSource;
+            Check(refreshed!=null && !ReferenceEquals(systemIcon,refreshed) && refreshed.PixelWidth==systemIcon.PixelWidth,
+                  "refresh did not reacquire a full-size icon");
             var native=ExplorerLayout.Capture(actual,catalog);
             if(native!=null)
             {
@@ -530,6 +573,8 @@ namespace Qige
                 Check(ShellMenus.Populate(hwnd,new[]{Integration.Exe},false)>0,"native file menu unavailable");
                 Render((FrameworkElement)dashboard.Content,"preview.png",1.2);
                 Check(Walk<Image>(dashboard.Preview).Count()>10,"shell icons unavailable");
+                Check(Walk<Image>(dashboard.Preview).All(i=>i.SnapsToDevicePixels &&
+                    RenderOptions.GetBitmapScalingMode(i)==BitmapScalingMode.HighQuality),"desktop icons must snap to device pixels");
                 DragTest(owner,dir);
                 DialogTest(owner);
                 var start=Json(owner.Data.Current);
@@ -594,10 +639,11 @@ namespace Qige
                 if(args.FirstOrDefault()=="--mock-explorer")return FakeExplorer(args[1]);
                 if(args.FirstOrDefault()=="--abandon")
                 {
-                    SelectFakeList(args[1]);var guard=new Rescue(Native.MockList);
-                    Native.ShowWindowAsync(Native.MockList,0);
+                    SelectFakeList(args[1]);
+                    var host=new DesktopHost(()=>new Border());
+                    host.Sync(Native.Main());
                     if(!Visible(false))return 1;
-                    GC.KeepAlive(guard);return 0; // Intentionally do not run Dispose.
+                    GC.KeepAlive(host);return 0; // Intentionally do not run Dispose.
                 }
                 string dir=Path.GetFullPath(Path.Combine("build","test-state",Guid.NewGuid().ToString("N")));
                 try {LayoutTests();RoundTrip(dir);IntegrationTest();UiTest(dir);}

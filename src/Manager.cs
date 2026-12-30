@@ -25,7 +25,8 @@ namespace Qige
         readonly List<FileSystemWatcher> watchers=new List<FileSystemWatcher>();
         readonly DispatcherTimer poll=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(700)};
         int dirty,ticks,failedSync;
-        bool busy;
+        bool busy,refreshForDpi;
+        bool Interacting=>desktop?.Interacting==true || Panel?.Preview.Interacting==true;
         DesktopHost host;
         Board desktop;
         Forms.NotifyIcon tray;
@@ -127,7 +128,13 @@ namespace Qige
                 try{current=Native.Main();}catch(InvalidOperationException){return;}
                 if(!Area.Equals(current))
                 {
+                    refreshForDpi|=current.Dpi!=Area.Dpi;
                     Area=current;Panel?.FitMonitor();Panel?.UpdateStatus();
+                }
+                if(refreshForDpi && !Interacting)
+                {
+                    refreshForDpi=false;
+                    Catalog.RefreshIcons();Paint();
                 }
                 if(!Data.Enabled || Conflict)return;
                 if(host==null) {if(ticks%4==0)Attach(false);return;}
@@ -145,7 +152,7 @@ namespace Qige
         {
             if(Demo)return;
             // Defer file watcher redraws until the drag or IME composition has finished.
-            if(!force && (desktop?.Interacting==true || Panel?.Preview.Interacting==true))
+            if(!force && Interacting)
             {Interlocked.Exchange(ref dirty,1);return;}
             var next=Catalog.Scan().ToDictionary(e=>e.Key,Layout.Keys);
             bool changed=next.Count!=Live.Count || next.Any(p=>!Live.TryGetValue(p.Key,out var old) || old.Label!=p.Value.Label || old.Kind!=p.Value.Kind);

@@ -173,6 +173,46 @@ namespace Qige
         [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
         static extern int SHParseDisplayName(string name,IntPtr context,out IntPtr pidl,uint flags,out uint attrs);
         [DllImport("user32.dll")]static extern bool DestroyIcon(IntPtr icon);
+        // SHIL_EXTRALARGE follows Windows icon scaling (72 physical pixels at 150%).
+        // Preserve the overlay returned for this particular shell item, including shortcut arrows.
+        const int ExtraLarge=2, Transparent=1;
+        const uint Pidl=0x8, AddOverlays=0x20, OverlayIndex=0x40, FileIcon=0x100, SystemIconIndex=0x4000;
+        [ComImport,Guid("46EB5926-582E-4017-9FDF-E8998DAA0950"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IImageList
+        {
+            // Unused COM slots preceding IImageList.GetIcon.
+            void Add();void ReplaceIcon();void SetOverlayImage();void Replace();void AddMasked();void Draw();void Remove();
+            [PreserveSig]int GetIcon(int index,int flags,out IntPtr icon);
+        }
+        [DllImport("shell32.dll")]
+        static extern int SHGetImageList(int scale,ref Guid iid,[MarshalAs(UnmanagedType.Interface)]out IImageList list);
+
+        static BitmapSource CopyIcon(IntPtr handle)
+        {
+            var image=Imaging.CreateBitmapSourceFromHIcon(handle,Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
+            image.Freeze();
+            return image;
+        }
+        static BitmapSource LargeIcon(int index)
+        {
+            var iid=typeof(IImageList).GUID;
+            IImageList list=null;
+            IntPtr handle=IntPtr.Zero;
+            try
+            {
+                if(SHGetImageList(ExtraLarge,ref iid,out list)<0 || list==null)return null;
+                int overlay=(int)((uint)index>>24);
+                if(overlay>15 || list.GetIcon(index&0xffffff,Transparent|(overlay<<8),out handle)<0 || handle==IntPtr.Zero)
+                    return null;
+                return CopyIcon(handle);
+            }
+            catch(Exception) {return null;} // Keep the standard HICON for unsupported shell providers.
+            finally
+            {
+                if(handle!=IntPtr.Zero)DestroyIcon(handle);
+                if(list!=null)Marshal.ReleaseComObject(list);
+            }
+        }
         static readonly Dictionary<string,ImageSource> Icons=new Dictionary<string,ImageSource>(Layout.Keys);
         internal static void Prune(IEnumerable<Entry> entries)
         {
@@ -188,13 +228,18 @@ namespace Qige
             FileInfo info=new FileInfo();
             try
             {
-                if(SHParseDisplayName(e.Path,IntPtr.Zero,out pidl,0,out _)>=0 && pidl!=IntPtr.Zero)
-                    SHGetFileInfo(pidl,0,out info,(uint)Marshal.SizeOf(typeof(FileInfo)),0x100|0x8);
-                if(info.hIcon!=IntPtr.Zero)
+                if(SHParseDisplayName(e.Path,IntPtr.Zero,out pidl,0,out _)<0 || pidl==IntPtr.Zero)return null;
+                uint bytes=(uint)Marshal.SizeOf(typeof(FileInfo));
+                var result=SHGetFileInfo(pidl,0,out info,bytes,Pidl|FileIcon|SystemIconIndex|OverlayIndex|AddOverlays);
+                var image=result!=IntPtr.Zero?LargeIcon(info.iconIndex):null;
+                if(image==null)
                 {
-                    var img=Imaging.CreateBitmapSourceFromHIcon(info.hIcon,Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
-                    img.Freeze(); Icons[e.Path]=img; return img;
+                    if(info.hIcon==IntPtr.Zero)SHGetFileInfo(pidl,0,out info,bytes,Pidl|FileIcon);
+                    if(info.hIcon==IntPtr.Zero)return null;
+                    image=CopyIcon(info.hIcon);
                 }
+                Icons[e.Path]=image;
+                return image;
             }
             catch(Exception) {}
             finally { if(info.hIcon!=IntPtr.Zero)DestroyIcon(info.hIcon); if(pidl!=IntPtr.Zero)Marshal.FreeCoTaskMem(pidl); }

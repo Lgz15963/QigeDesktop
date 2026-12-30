@@ -140,6 +140,13 @@ namespace Qige
             }
         }
 
+        static Image TileImage(ImageSource source,double size)
+        {
+            var image=new Image{Source=source,Width=size,Height=size,Stretch=Stretch.Uniform,SnapsToDevicePixels=true};
+            RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
+            return image;
+        }
+
         Border Tile(Entry entry,double w,double h,double size,bool list)
         {
             var tile=new Border{Width=w,Height=h,CornerRadius=new CornerRadius(5),BorderThickness=new Thickness(1),
@@ -149,8 +156,7 @@ namespace Qige
             var icon=Catalog.Icon(entry);
             if(icon!=null)
             {
-                var img=new Image{Source=icon,Width=size,Height=size,Stretch=Stretch.Uniform};
-                RenderOptions.SetBitmapScalingMode(img,BitmapScalingMode.HighQuality);body.Children.Add(img);
+                body.Children.Add(TileImage(icon,size));
             }
             else body.Children.Add(Ui.Glyph(entry.Kind==Kind.Folder?"\uE8B7":"\uE7C3",size,"White"));
             var name=Ui.Text(entry.Label,11.2,"White");name.Effect=TileShadow;
