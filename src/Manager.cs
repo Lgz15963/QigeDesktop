@@ -21,10 +21,13 @@ namespace Qige
         internal bool Active=>host?.Attached==true;
         internal bool Conflict,Demo,Exiting;
         internal bool CanUndo=>undo.Count>0;
+        internal bool FileUndoPending;
         internal Dashboard Panel;
         internal TaskbarMonitor Monitor;
         readonly List<Layout> undo=new List<Layout>();
         readonly List<FileSystemWatcher> watchers=new List<FileSystemWatcher>();
+        readonly System.Collections.Concurrent.ConcurrentQueue<RenamedEventArgs> renamed=
+            new System.Collections.Concurrent.ConcurrentQueue<RenamedEventArgs>();
         readonly DispatcherTimer poll=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(700)};
         int dirty,ticks,failedSync;
         bool busy,refreshForDpi,refreshForArea;
@@ -94,7 +97,8 @@ namespace Qige
                     {
                         var watcher=new FileSystemWatcher(root);
                         watcher.NotifyFilter=NotifyFilters.FileName|NotifyFilters.DirectoryName|NotifyFilters.Attributes|NotifyFilters.LastWrite;
-                        watcher.Changed+=Changed;watcher.Created+=Changed;watcher.Deleted+=Changed;watcher.Renamed+=Changed;
+                        watcher.Changed+=Changed;watcher.Created+=Changed;watcher.Deleted+=Changed;
+                        watcher.Renamed+=(s,e)=>{renamed.Enqueue(e);QueueRefresh();};
                         watcher.Error+=(s,e)=>Interlocked.Exchange(ref dirty,1);
                         watcher.EnableRaisingEvents=true;watchers.Add(watcher);
                     }
@@ -107,7 +111,52 @@ namespace Qige
             if(create)Create();
         }
 
-        void Changed(object sender,FileSystemEventArgs args)=>Interlocked.Exchange(ref dirty,1);
+        internal void QueueRefresh()=>Interlocked.Exchange(ref dirty,1);
+        internal void RefreshAfterFileAction()
+        {
+            if(Exiting || Demo || !Active)return;
+            // Do not wait for the polling timer after a synchronous file operation.
+            // The normal watcher still picks up asynchronous shell completions.
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,
+                new Action(()=>{if(!Exiting && Active)RefreshFiles(false);}));
+        }
+        void Changed(object sender,FileSystemEventArgs args)=>QueueRefresh();
+
+        internal void FileRenamed(Entry item,string leaf)
+        {
+            string prefix=item.Key.StartsWith("public:",StringComparison.OrdinalIgnoreCase)?"public:":"user:";
+            ReplaceKey(item.Key,prefix+leaf);
+            FileUndoPending=true;Persist();QueueRefresh();
+        }
+        void ReplaceKey(string oldKey,string key)
+        {
+            void Update(Layout layout)
+            {
+                var slot=layout.Find(oldKey);
+                if(slot==null)return;
+                var reserved=layout.Find(key);
+                if(reserved!=null && reserved!=slot)layout.Slots.Remove(reserved);
+                slot.Key=key;
+            }
+            Update(Data.Current);
+            foreach(var state in undo)Update(state);
+        }
+        // Explorer's Undo and its own Rename command also raise rename events.
+        // Only adopt a paired change between two items in the same desktop root.
+        bool ApplyRenames(Dictionary<string,Entry> next)
+        {
+            bool changed=false;
+            while(renamed.TryDequeue(out var evt))
+            {
+                if(string.IsNullOrEmpty(evt.OldName) || string.IsNullOrEmpty(evt.Name))continue;
+                string prefix=Layout.Keys.Equals(Path.GetDirectoryName(evt.FullPath),Catalog.Personal)?"user:":"public:";
+                string before=prefix+evt.OldName,after=prefix+evt.Name;
+                if(!Live.ContainsKey(before) || next.ContainsKey(before) || !next.ContainsKey(after) ||
+                    Data.Current.Find(before)==null || Live.ContainsKey(after))continue;
+                ReplaceKey(before,after);changed=true;
+            }
+            return changed;
+        }
 
         async void Tick(object sender,EventArgs args)
         {
@@ -161,13 +210,14 @@ namespace Qige
             if(!force && Interacting)
             {Interlocked.Exchange(ref dirty,1);return;}
             var next=Catalog.Scan().ToDictionary(e=>e.Key,Layout.Keys);
+            bool relabeled=ApplyRenames(next);
             bool changed=next.Count!=Live.Count || next.Any(p=>!Live.TryGetValue(p.Key,out var old) || old.Label!=p.Value.Label || old.Kind!=p.Value.Kind);
             if(force)Catalog.RefreshIcons();
             bool spacingChanged=(force || ticks%90==0) && ReadSpacing();
             if(!changed && !force && !spacingChanged)return;
             Live=next;Catalog.Prune(next.Values);
             int added=Data.Current.Reconcile(Live.Values);
-            if(added>0)Persist();
+            if(added>0 || relabeled)Persist();
             Paint();
             if(force)Note("已刷新桌面");
         }
@@ -200,6 +250,7 @@ namespace Qige
         }
         void Remember(Layout before)
         {
+            FileUndoPending=false;
             undo.Add(before);if(undo.Count>32)undo.RemoveAt(0);
         }
         internal void Change(Action<Layout> update,string note=null)
@@ -222,6 +273,7 @@ namespace Qige
         internal void Undo()
         {
             if(!CanUndo)return;
+            FileUndoPending=false;
             var before=Data.Current;
             Data.Current=undo.Last();Data.Current.Reconcile(Live.Values);
             if(!Persist()){Data.Current=before;return;}
@@ -321,7 +373,7 @@ namespace Qige
             {
                 Area=Native.Main();
                 ReadSpacing();
-                if(host==null)host=new DesktopHost(()=>desktop=new Board(this));
+                if(host==null)host=new DesktopHost(()=>desktop=new Board(this,true));
                 host.Sync(Area);
                 failedSync=0;
                 if(trayEnable!=null)trayEnable.Text="暂停桌面";

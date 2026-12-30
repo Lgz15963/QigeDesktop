@@ -659,6 +659,150 @@ namespace Qige
             }
             Console.WriteLine("PASS  rendered desktop, 5 and 4 column fences, retained gap, custom reflow, drop and undo");
         }
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool PostMessage(IntPtr handle,int id,IntPtr key,IntPtr flags);
+        static void DesktopFilesTest(string dir)
+        {
+            var area=new MonitorArea{Width=1440,Height=900,Dpi=96};
+            var scratch=Path.Combine(dir,"files");
+            Directory.CreateDirectory(scratch);
+            Entry Item(string name,Kind kind=Kind.Document)
+            {
+                string path=Path.Combine(scratch,name);
+                if(kind==Kind.Folder)Directory.CreateDirectory(path);
+                else File.WriteAllText(path,"栖格测试 "+name);
+                return new Entry{Key="user:"+name,Path=path,Label=name,Kind=kind};
+            }
+            var a=Item("移动 a.txt");var b=Item("移动 b.txt");var copy=Item("复制.txt");var edit=Item("旧名.txt");
+            var folder=Item("收集",Kind.Folder);var group=Item("文件夹",Kind.Folder);
+            var bin=new Entry{Key="shell:{645FF040-5081-101B-9F08-00AA002F954E}",Label="回收站",
+                Path="shell:::{645FF040-5081-101B-9F08-00AA002F954E}",Kind=Kind.System};
+            var entries=new[]{a,b,copy,edit,folder,group,bin};
+            string In(Entry target,Entry file)=>Path.Combine(target.Path,file.Label);
+            var h=new HwndSourceParameters("Qige isolated file tests"){Width=1500,Height=950,PositionX=-20000,PositionY=-20000,
+                    WindowStyle=unchecked((int)0x80000000)};
+            try
+            {
+                Check(!WindowsFiles.CanTransfer(new[]{folder.Path},folder.Path) &&
+                    !WindowsFiles.CanTransfer(new[]{folder.Path},Path.Combine(folder.Path,"sub")) &&
+                    WindowsFiles.CanTransfer(new[]{folder.Path},folder.Path+"2"),"self/descendant transfer");
+                Check(WindowsFiles.NewName(new Entry{Path=Path.Combine(scratch,"程序.lnk"),Kind=Kind.App},"新名称")=="新名称.lnk",
+                    "renaming shortcut must retain its extension");
+                try{WindowsFiles.NewName(edit,"..\\other");throw new Exception("invalid filename");}catch(ArgumentException){count++;}
+                try{WindowsFiles.NewName(edit,copy.Label);throw new Exception("overwrite");}catch(IOException){count++;}
+                using(var parent=new HwndSource(h))
+                using(var manager=new Manager(new Storage(dir),area,entries))
+                {
+                    manager.SystemSpacing=new IconSpacing{Horizontal=90,Vertical=110};
+                    var model=manager.Data.Current=Layout.Create(1440,900);
+                    var box=model.Add("分组",5,4,8,1);
+                    box.Locked=true;
+                    model.Place(new[]{a.Key,b.Key,folder.Key,edit.Key,bin.Key},"");
+                    model.Place(new[]{group.Key,copy.Key},box.Id);
+                    model.Validate();
+                    var baseline=Json(model);
+                    var board=new Board(manager,true);
+                    Check(!board.FileKey(Key.Delete,ModifierKeys.None,false),"demo intercepted a real command");
+                    manager.Demo=false;
+                    using(var child=DesktopHost.CreateChild(parent.Handle,0,0,1440,900,board))
+                    {
+                        Pump();
+                        var canvas=(Canvas)Walk<Viewbox>(board).First().Child;
+                        Point Center(Entry entry)
+                        {
+                            var tile=Walk<Border>(board).Single(t=>t.Tag==entry);
+                            return tile.TranslatePoint(new Point(tile.ActualWidth/2,tile.ActualHeight/2),canvas);
+                        }
+                        Check(board.FileTarget(Center(group))==group && board.FileTarget(Center(folder))==folder &&
+                            board.FileTarget(Center(a))==null && board.FileTarget(Center(bin))==bin,"real folder and bin hit test");
+                        var drag=new Board.ItemDrag(board,Ui.Logo,32,new Vector(-10,-10));
+                        drag.Move(Center(group));Pump();
+                        Check(drag.Outline.Width<120 && Walk<TextBlock>(board).Any(t=>t.Text=="移动到 "+group.Label),
+                            "folder feedback must highlight a single target");
+                        drag.Remove();
+                        var verbs=new List<(string verb,string[] paths,bool shift)>();
+                        board.RunVerb=(hwnd,paths,verb,shift)=>verbs.Add((verb,paths,shift));
+                        board.SelectItems(new[]{bin.Key});board.FileKey(Key.Delete,ModifierKeys.None,false);
+                        Check(verbs.Count==0,"system icon sent to recycle");
+                        board.SelectItems(new[]{a.Key,b.Key,bin.Key});
+                        board.Focus();Pump();
+                        Check(PostMessage(child.Handle,0x100,(IntPtr)0x2e,(IntPtr)0x01530001),"post Delete to isolated board");
+                        PostMessage(child.Handle,0x101,(IntPtr)0x2e,new IntPtr(unchecked((int)0xc1530001)));
+                        Pump();
+                        Check(verbs.Count==1 && verbs[0].verb=="delete" && !verbs[0].shift &&
+                              verbs[0].paths.SequenceEqual(new[]{a.Path,b.Path}),"Delete must directly invoke Explorer on selected files");
+                        board.FileKey(Key.Delete,ModifierKeys.None,true);
+                        Check(verbs.Count==1,"holding Delete must not submit the selection twice");
+                        board.FileKey(Key.Delete,ModifierKeys.Shift,false);
+                        Check(verbs.Count==2 && verbs[1].verb=="delete" && verbs[1].shift,"Shift+Delete was not passed to Explorer");
+                        Check(Board.DropKeys(ModifierKeys.Control|ModifierKeys.Shift)==
+                              (DragDropKeyStates.ControlKey|DragDropKeyStates.ShiftKey),"drag shortcuts lost their modifier keys");
+                        board.MoveAt(new[]{a.Key},Center(bin));
+                        Check(verbs.Count==3 && verbs[2].verb=="delete" && !verbs[2].shift &&
+                              verbs[2].paths.SequenceEqual(new[]{a.Path}),"bin must use native delete");
+                        board.SelectItems(new[]{copy.Key});
+                        board.FileKey(Key.Delete,ModifierKeys.None,false);
+                        board.FileKey(Key.C,ModifierKeys.Control,false);
+                        board.FileKey(Key.X,ModifierKeys.Control,false);
+                        board.SelectItems(new[]{folder.Key});
+                        board.FileKey(Key.V,ModifierKeys.Control,false);
+                        Check(verbs.Skip(3).Select(v=>v.verb).SequenceEqual(new[]{"delete","copy","cut","paste"}) &&
+                              verbs[3].paths.Single()==copy.Path && verbs[6].paths.Single()==folder.Path,
+                              "native commands in a locked group and paste into folder");
+                        Check(File.Exists(a.Path) && File.Exists(b.Path) && Json(model)==baseline,"dispatch changed positions");
+                        board.RunVerb=ShellMenus.InvokeVerb;
+                        board.MoveAt(new[]{folder.Key},Center(folder));
+                        Check(Json(model)==baseline && Directory.Exists(folder.Path),"folder dropped on itself");
+                        board.SelectItems(new[]{edit.Key});
+                        board.FileKey(Key.F2,ModifierKeys.None,false);Pump();
+                        var field=Walk<TextBox>(board).Single();
+                        Check(board.EditingTitle && field.SelectedText=="旧名" &&
+                              !board.FileKey(Key.Delete,ModifierKeys.None,false),"F2 edit text or delete while typing");
+                        field.Text="放弃.txt";board.EndTitleEdit(false);
+                        Check(File.Exists(edit.Path) && Json(model)==baseline,"rename cancellation");
+                        if(Environment.GetEnvironmentVariable("QIGE_FILE_SMOKE")=="1")
+                        {
+                            var incoming=Item("外部文件.txt");
+                            var files=new System.Collections.Specialized.StringCollection{incoming.Path};
+                            var data=new DataObject();data.SetFileDropList(files);
+                            var pt=Center(group);
+                            Check(board.FileTarget(pt)==group,"test drop outside scratch folder");
+                            const DragDropEffects allowed=DragDropEffects.Copy|DragDropEffects.Move;
+                            Check(board.ShellDrag(data,pt,DragDropKeyStates.ControlKey|DragDropKeyStates.LeftMouseButton,allowed,false)==DragDropEffects.Copy,
+                                "folder did not accept an external copy");
+                            board.ShellDrag(data,pt,DragDropKeyStates.ControlKey,allowed,true);
+                            for(int i=0;i<40 && !File.Exists(In(group,incoming));i++){Thread.Sleep(50);Pump();}
+                            Check(File.Exists(incoming.Path) && File.Exists(In(group,incoming)),"external file did not arrive");
+                            board.MoveAt(new[]{a.Key,b.Key},Center(group),ModifierKeys.None);Pump();
+                            for(int i=0;i<40 && !File.Exists(In(group,b));i++){Thread.Sleep(50);Pump();}
+                            Check(!File.Exists(a.Path) && !File.Exists(b.Path) && File.Exists(In(group,a)) &&
+                                File.ReadAllText(In(group,b))=="栖格测试 "+b.Label,"multi-file move into grouped directory");
+                            board.MoveAt(new[]{copy.Key},Center(folder),ModifierKeys.Control);Pump();
+                            for(int i=0;i<40 && !File.Exists(In(folder,copy));i++){Thread.Sleep(50);Pump();}
+                            Check(File.Exists(copy.Path) && File.Exists(In(folder,copy)) && Json(model)==baseline,
+                                "copy from group into desktop folder");
+                            var index=model.Find(edit.Key).Index;
+                            board.BeginFileRename(edit);Pump();Walk<TextBox>(board).Single().Text="新名.txt";
+                            board.EndTitleEdit(true);Pump();
+                            Check(!File.Exists(edit.Path) && File.Exists(Path.Combine(scratch,"新名.txt")) &&
+                                  model.Find("user:新名.txt").Index==index,"on-disk rename kept position");
+                            Check(manager.FileUndoPending && ShellMenus.FileUndo(child.Handle,false),"no Windows file undo after rename");
+                            Console.WriteLine("PASS  Windows multi-file move, copy and rename in an isolated folder");
+                        }
+                        manager.Demo=true;
+                    }
+                }
+            }
+            finally
+            {
+                foreach(var path in new[]{folder.Path,group.Path,scratch})
+                {
+                    foreach(var file in Directory.GetFiles(path))File.Delete(file);
+                    Directory.Delete(path,false);
+                }
+            }
+            Console.WriteLine("PASS  desktop and group shell verbs, Delete, Shift+Delete, bin, clipboard, F2 and demo safety");
+        }
         static void UiTest(string dir)
         {
             Check(Catalog.RunningInSession(new[]{Path.GetFileName(Integration.Exe).ToUpperInvariant()}),"process query missed current process");
@@ -708,6 +852,7 @@ namespace Qige
             else Console.WriteLine("SKIP  Windows folder view import unavailable");
             var reference=new MonitorArea{Width=2560,Height=1528,Dpi=144,ScreenWidth=2560,ScreenHeight=1600};
             SpacingViewTest(dir,reference);
+            DesktopFilesTest(dir);
             using(var owner=new Manager(new Storage(dir),reference,Program.Samples()))
             {
                 owner.SystemSpacing=new IconSpacing{Horizontal=115,Vertical=147};

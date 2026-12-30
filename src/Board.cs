@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Collections.Specialized;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -15,7 +14,6 @@ namespace Qige
     {
         double CW=>Model.CellWidth;
         const double CH=BoxDrag.CellHeight,HeaderHeight=34;
-        const string DragFormat="QigeDesktop.Items.v1";
         static readonly string[] Tints={"#0C192B","#133C72","#075647","#54347F","#803532"};
         static readonly string[] TintNames={"墨灰","海蓝","松绿","藤紫","陶红"};
         static readonly Brush Highlight=Ui.B("#535498FF"), Hover=Ui.B("#2AFFFFFF"), SelectionBorder=Ui.B("#A6C3DAFF"),
@@ -33,18 +31,19 @@ namespace Qige
         List<(string Key,Rect Bounds)> looseTiles;
         Layout Model=>owner.Data.Current;
         internal IconGrid GridSpacing {get;private set;}
-        internal bool Interacting=>EditingTitle || cancelTransform!=null || pressed!=null || rubber!=null;
+        internal bool Interacting=>EditingTitle || fileBusy || outgoing!=null || cancelTransform!=null || pressed!=null || rubber!=null;
         int page;
         string pressed;
+        bool toggleOff;
         Point down;
         Border rubber;
         ItemDrag itemDrag;
         Vector iconOffset;
         double iconSize;
         HashSet<string> initial;
-        internal Board(Manager owner)
+        internal Board(Manager owner,bool desktop=false)
         {
-            this.owner=owner;
+            this.owner=owner;this.desktop=desktop;
             System.Windows.Documents.TextElement.SetFontFamily(this,Ui.Font);
             Background=Ui.B("#01000000");Focusable=true;ClipToBounds=true;
             view=new Viewbox{Child=canvas,Stretch=Stretch.Uniform,HorizontalAlignment=HorizontalAlignment.Left,
@@ -60,10 +59,14 @@ namespace Qige
             PreviewMouseMove+=Motion;
             PreviewMouseLeftButtonUp+=Finish;
             LostMouseCapture+=(s,e)=>{if(!IsMouseCaptured){ClearRubber();EndDrag();}};
-            Unloaded+=(s,e)=>{cancelTransform?.Invoke();ClearRubber();EndDrag();};
+            Unloaded+=(s,e)=>{cancelTransform?.Invoke();ClearRubber();EndDrag();LeaveFolder();};
             MouseWheel+=(s,e)=>{if(GridSpacing.PageCount>1){Page(e.Delta<0?1:-1);e.Handled=true;}};
             KeyDown+=Keys;
             AllowDrop=true;
+            PreviewDragEnter+=(s,e)=>DesktopDrag(e,false);
+            PreviewDragOver+=(s,e)=>DesktopDrag(e,false);
+            PreviewDragLeave+=(s,e)=>LeaveFolder();
+            PreviewDrop+=(s,e)=>DesktopDrag(e,true);
             DragOver+=(s,e)=>CheckDrop(e);
             Drop+=(s,e)=>CommitDrop(e,null,null);
             Draw();
@@ -71,12 +74,12 @@ namespace Qige
 
         void Keys(object sender,KeyEventArgs e)
         {
-            if(EditingTitle)return;
-            bool ctrl=(Keyboard.Modifiers&ModifierKeys.Control)!=0;
-            if(ctrl && e.Key==Key.A){selection.UnionWith(tiles.Keys);PaintSelection();}
-            else if(ctrl && e.Key==Key.Z)owner.Undo();
+            if(EditingTitle || fileBusy || outgoing!=null)return;
+            bool ctrl=Keyboard.Modifiers==ModifierKeys.Control;
+            if(FileKey(e.Key,Keyboard.Modifiers,e.IsRepeat)){e.Handled=true;return;}
+            if(ctrl && e.Key==Key.A)SelectItems(tiles.Keys);
+            else if(ctrl && e.Key==Key.Z){if(!e.IsRepeat)owner.Undo();}
             else if(ctrl && e.Key==Key.S)owner.SaveAs();
-            else if(ctrl && e.Key==Key.C)Copy();
             else if(e.Key==Key.Escape){ cancelTransform?.Invoke();EndDrag();ClearRubber();selection.Clear();PaintSelection(); }
             else if(e.Key==Key.F5)owner.RefreshFiles(true);
             else if(e.Key==Key.Enter && selection.Count==1 && owner.Live.TryGetValue(selection.First(),out var item))Catalog.Open(item);
@@ -140,6 +143,10 @@ namespace Qige
                 p.Value.BorderBrush=selected?SelectionBorder:Brushes.Transparent;
             }
         }
+        internal void SelectItems(IEnumerable<string> keys)
+        {
+            selection.Clear();selection.UnionWith(keys.Where(tiles.ContainsKey));PaintSelection();
+        }
 
         static Image TileImage(ImageSource source,double size)
         {
@@ -152,7 +159,7 @@ namespace Qige
         {
             double factor=list?1:Math.Min(1,Math.Min(w/48,h/69));
             if(!list)size=Math.Min(size*factor,Math.Min(w-4,h-28*factor));
-            var tile=new Border{Width=w,Height=h,CornerRadius=new CornerRadius(5),BorderThickness=new Thickness(1),
+            var tile=new Border{Tag=entry,Width=w,Height=h,CornerRadius=new CornerRadius(5),BorderThickness=new Thickness(1),
                 Background=Brushes.Transparent,ToolTip=entry.Label+"\n"+entry.Path,ClipToBounds=true};
             var body=new StackPanel{Orientation=list?Orientation.Horizontal:Orientation.Vertical,
                 Margin=list?new Thickness(6,0,6,0):new Thickness(1,6*factor,1,0),VerticalAlignment=list?VerticalAlignment.Center:VerticalAlignment.Top};
@@ -175,7 +182,8 @@ namespace Qige
             tile.MouseLeftButtonDown+=(s,e)=>{
                 e.Handled=true;Focus();
                 if(e.ClickCount==2){ pressed=null;Catalog.Open(entry);return; }
-                if((Keyboard.Modifiers&ModifierKeys.Control)!=0 && selection.Remove(entry.Key)){PaintSelection();return;}
+                // A Ctrl-click toggles on release. The same press can start a copy drag.
+                toggleOff=(Keyboard.Modifiers&ModifierKeys.Control)!=0 && selection.Contains(entry.Key);
                 if(!selection.Contains(entry.Key) && (Keyboard.Modifiers&(ModifierKeys.Control|ModifierKeys.Shift))==0)selection.Clear();
                 selection.Add(entry.Key);PaintSelection();pressed=entry.Key;down=e.GetPosition(this);
                 iconSize=size;
@@ -185,8 +193,8 @@ namespace Qige
                 CaptureMouse();
             };
             tile.MouseRightButtonUp+=(s,e)=>{
-                e.Handled=true;
-                if(!selection.Contains(entry.Key)){ selection.Clear();selection.Add(entry.Key);PaintSelection(); }
+                e.Handled=true;Focus();
+                if(!selection.Contains(entry.Key))SelectItems(new[]{entry.Key});
                 ItemMenu(entry);
             };
             return tile;
@@ -220,9 +228,11 @@ namespace Qige
             {
                 var point=e.GetPosition(canvas);
                 EndDrag();e.Handled=true;
-                MoveAt(selection.ToArray(),point);return;
+                MoveAt(OrderedKeys(),point);return;
             }
-            if(pressed!=null && Keyboard.Modifiers==ModifierKeys.None)
+            if(pressed!=null && toggleOff)
+            { selection.Remove(pressed);PaintSelection(); }
+            else if(pressed!=null && Keyboard.Modifiers==ModifierKeys.None)
             { selection.Clear();selection.Add(pressed);PaintSelection(); }
             ClearRubber();EndDrag();
         }
@@ -230,7 +240,7 @@ namespace Qige
         {
             if(pressed==null && itemDrag==null)return;
             itemDrag?.Remove();
-            pressed=null;itemDrag=null;
+            pressed=null;itemDrag=null;toggleOff=false;
             if(IsMouseCaptured)ReleaseMouseCapture();
         }
         Box BoxAt(Point p)
@@ -240,9 +250,19 @@ namespace Qige
                 if(b.Contains(x,y) && (!b.Collapsed || p.Y-b.Y*CH<39))return b;
             return null;
         }
-        internal void MoveAt(string[] keys,Point p)
+        internal void MoveAt(string[] keys,Point p,ModifierKeys? modifiers=null)
         {
             if(p.X<0 || p.Y<0 || p.X>=canvas.Width || p.Y>=Model.Rows*CH || keys.Length==0)return;
+            var folder=FileTarget(p);
+            if(folder!=null)
+            {
+                DropFiles(keys,folder,p,modifiers??Keyboard.Modifiers);
+                return;
+            }
+            PlaceIcons(keys,p);
+        }
+        void PlaceIcons(string[] keys,Point p)
+        {
             var box=BoxAt(p);
             int? to=null;
             if(box!=null && targets.TryGetValue(box.Id,out var locate))to=locate(p);
@@ -267,32 +287,13 @@ namespace Qige
                 return;
             }
             if(pressed==null || (itemDrag==null && (e.GetPosition(this)-down).Length<3))return;
-            // Internal drags must also work in a child HwndSource without an OLE drop target.
-            // Alt-drag delegates file copying to Windows for use by other applications.
-            if(itemDrag==null && (Keyboard.Modifiers&ModifierKeys.Alt)!=0 && !owner.Demo)
-            {
-                EndDrag();
-                var data=new DataObject();
-                data.SetData(DragFormat,string.Join("\n",selection));
-                var paths=SelectedFiles();if(paths.Count>0)data.SetFileDropList(paths);
-                DragDrop.DoDragDrop(this,data,DragDropEffects.Copy|DragDropEffects.Link);return;
-            }
+            if(HandOffDrag())return;
             if(itemDrag==null)itemDrag=new ItemDrag(this,Catalog.Icon(owner.Live[pressed]),iconSize,iconOffset);
             itemDrag.Move(e.GetPosition(canvas));
         }
 
-        StringCollection SelectedFiles()
-        {
-            var paths=new StringCollection();
-            foreach(var key in selection)
-                if(owner.Live.TryGetValue(key,out var dest) && dest.Kind!=Kind.System) paths.Add(dest.Path);
-            return paths;
-        }
-        void Copy(){var paths=SelectedFiles();if(paths.Count>0)Clipboard.SetFileDropList(paths);}
         string[] Dragged(IDataObject data)
         {
-            if(data.GetDataPresent(DragFormat,false) && data.GetData(DragFormat,false) is string ids)
-                return ids.Split('\n').Where(k=>owner.Live.ContainsKey(k)).ToArray();
             if(data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] paths)
             {
                 var keys=new HashSet<string>(paths,Layout.Keys);

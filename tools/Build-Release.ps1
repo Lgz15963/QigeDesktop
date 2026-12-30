@@ -15,6 +15,8 @@ if($version.Major -gt 65534 -or $version.Minor -gt 65534 -or $version.Build -gt 
 $out=Join-Path $root "build\release\$Tag"
 $work=Join-Path $out ('work-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $work -Force
+$null=New-Item -ItemType Directory -Path "$work\tools"
+Copy-Item -LiteralPath "$root\tools\Archive-Packages.ps1" -Destination "$work\tools"
 foreach($name in 'src','assets','tests','docs','README.md','LICENSE','build.ps1','package.ps1'){
     Copy-Item -LiteralPath (Join-Path $root $name) -Destination $work -Recurse
 }
@@ -43,7 +45,8 @@ try {
         $stream=$entry.Open()
         try { $actual=(Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
         finally { $stream.Dispose() }
-        if($actual -ne (Get-FileHash -LiteralPath "$work\dist\$($entry.FullName)").Hash){throw "压缩包文件校验失败 $($entry.FullName)"}
+        $source=if($entry.FullName -eq 'QigeDesk.exe'){$exe.FullName}else{"$work\build\portable\$($entry.FullName)"}
+        if($actual -ne (Get-FileHash -LiteralPath $source).Hash){throw "压缩包文件校验失败 $($entry.FullName)"}
     }
 } finally { $archive.Dispose() }
 Copy-Item -LiteralPath $exe.FullName -Destination "$out\QigeDesk.exe" -Force

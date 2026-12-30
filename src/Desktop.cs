@@ -218,7 +218,7 @@ namespace Qige
             var options=new HwndSourceParameters("Qige Desktop")
             {
                 ParentWindow=parent,WindowStyle=0x40000000|0x10000000|0x04000000,
-                UsesPerPixelTransparency=true,PositionX=x,PositionY=y,Width=width,Height=height,
+                UsesPerPixelTransparency=true,TreatAsInputRoot=true,PositionX=x,PositionY=y,Width=width,Height=height,
                 HwndSourceHook=null
             };
             var hwnd=new HwndSource(options);

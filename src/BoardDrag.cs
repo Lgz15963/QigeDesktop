@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 
 namespace Qige
@@ -13,12 +14,16 @@ namespace Qige
         {
             readonly Board board;
             readonly Vector grab;
-            readonly TranslateTransform pointer=new TranslateTransform(),position=new TranslateTransform();
+            readonly TranslateTransform pointer=new TranslateTransform(),position=new TranslateTransform(),label=new TranslateTransform();
             internal readonly Border Outline=new Border{
                 BorderThickness=new Thickness(1.7),BorderBrush=Ui.B("#85EDFF"),
                 CornerRadius=new CornerRadius(4),IsHitTestVisible=false
             };
             internal readonly Image Icon;
+            readonly TextBlock caption=Ui.Text("",12);
+            readonly Border hint;
+            Entry lastFolder;
+            ModifierKeys lastKeys;
             Rect target=Rect.Empty;
 
             internal ItemDrag(Board board,ImageSource image,double size,Vector grab)
@@ -26,6 +31,11 @@ namespace Qige
                 this.board=board;this.grab=grab;
                 Outline.RenderTransform=position;
                 Icon=TileImage(image,size);
+                caption.MaxWidth=200;
+                hint=new Border{Child=caption,RenderTransform=label,Background=Ui.B("#F5FFFFFF"),CornerRadius=new CornerRadius(5),
+                    Padding=new Thickness(8,4,8,4),IsHitTestVisible=false,Visibility=Visibility.Collapsed};
+                Panel.SetZIndex(hint,104);
+                board.canvas.Children.Add(hint);
                 Icon.Opacity=.82;Icon.IsHitTestVisible=false;Icon.RenderTransform=pointer;
                 Panel.SetZIndex(Outline,102);Panel.SetZIndex(Icon,103);
                 board.canvas.Children.Add(Outline);board.canvas.Children.Add(Icon);
@@ -34,9 +44,35 @@ namespace Qige
             internal void Move(Point p)
             {
                 pointer.X=p.X+grab.X;pointer.Y=p.Y+grab.Y;
+                var folder=board.FileTarget(p);
+                if(folder!=null && board.selection.Contains(folder.Key))folder=null;
+                var keys=Keyboard.Modifiers;
+                if(folder!=lastFolder || lastKeys!=keys)
+                {
+                    lastFolder=folder;lastKeys=keys;
+                    hint.Visibility=folder==null?Visibility.Collapsed:Visibility.Visible;
+                    if(folder!=null)
+                    {
+                        bool shift=(keys&ModifierKeys.Shift)!=0,ctrl=(keys&ModifierKeys.Control)!=0;
+                        bool link=(keys&ModifierKeys.Alt)!=0 || (ctrl && shift);
+                        if(WindowsFiles.IsRecycleBin(folder))caption.Text=shift?"永久删除":"移入回收站";
+                        else
+                        {
+                            bool crossDrive=board.pressed!=null && board.owner.Live.TryGetValue(board.pressed,out var source) &&
+                                !Layout.Keys.Equals(System.IO.Path.GetPathRoot(source.Path),System.IO.Path.GetPathRoot(folder.Path));
+                            caption.Text=(link?"创建快捷方式到 ":ctrl || (!shift && crossDrive)?"复制到 ":"移动到 ")+folder.Label;
+                        }
+                        hint.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+                    }
+                }
+                if(folder!=null)
+                {
+                    label.X=Math.Max(0,Math.Min(p.X+15,board.canvas.Width-hint.DesiredSize.Width));
+                    label.Y=Math.Max(0,Math.Min(p.Y+20,board.canvas.Height-hint.DesiredSize.Height));
+                }
                 var box=board.BoxAt(p);
                 Rect rect=Rect.Empty;
-                if(box==null && !board.GridSpacing.Hit(p,board.page,out rect).HasValue)
+                if(folder==null && box==null && !board.GridSpacing.Hit(p,board.page,out rect).HasValue)
                 {
                     if(Outline.Visibility!=Visibility.Collapsed)Outline.Visibility=Visibility.Collapsed;
                     target=Rect.Empty;
@@ -44,7 +80,8 @@ namespace Qige
                 }
                 if(Outline.Visibility!=Visibility.Visible)Outline.Visibility=Visibility.Visible;
                 var cw=board.CW;
-                if(box==null)rect.Inflate(-3,-3);
+                if(folder!=null)rect=board.TargetBounds(folder);
+                else if(box==null)rect.Inflate(-3,-3);
                 else rect=new Rect(box.X*cw+BoxDrag.Gap/2,box.Y*CH+BoxDrag.Gap/2,box.W*cw-BoxDrag.Gap,
                              box.Collapsed?HeaderHeight+2:box.H*CH-BoxDrag.Gap);
                 if(rect==target)return;
@@ -56,6 +93,7 @@ namespace Qige
 
             internal void Remove()
             {
+                board.canvas.Children.Remove(hint);
                 board.canvas.Children.Remove(Icon);board.canvas.Children.Remove(Outline);
             }
         }

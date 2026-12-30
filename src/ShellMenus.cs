@@ -59,6 +59,8 @@ namespace Qige
         [DllImport("shell32.dll",PreserveSig=false)]static extern void SHCreateShellItemArrayFromIDLists(uint count,[In]IntPtr[] pidls,out IShellItemArray items);
         [DllImport("user32.dll")]static extern IntPtr CreatePopupMenu();
         [DllImport("user32.dll")]static extern bool DestroyMenu(IntPtr menu);
+        [DllImport("user32.dll")]static extern int GetMenuItemID(IntPtr menu,int index);
+        [DllImport("user32.dll")]static extern uint GetMenuState(IntPtr menu,uint id,uint flags);
         [DllImport("user32.dll")]static extern bool GetCursorPos(out Native.Point point);
         [DllImport("user32.dll")]static extern int TrackPopupMenu(IntPtr menu,int flags,int x,int y,int reserved,IntPtr hwnd,IntPtr rect);
 
@@ -88,6 +90,60 @@ namespace Qige
                 foreach(var pidl in pidls)if(pidl!=IntPtr.Zero)Marshal.FreeCoTaskMem(pidl);
             }
         }
+        static IContextMenu DesktopMenu()=>ExplorerLayout.WithDesktopView<IContextMenu>(v=>{
+            var iid=typeof(IContextMenu).GUID;
+            ((IShellView)v).GetItemObject(0,ref iid,out var ctx);return ctx;
+        });
+
+        // Use the same enabled Ctrl+Z command shown by the Windows desktop.
+        // Never substitute a layout undo when Explorer has no file undo available.
+        internal static bool FileUndo(IntPtr hwnd,bool execute)
+        {
+            var handler=DesktopMenu();
+            if(handler==null)return false;
+            var menu=CreatePopupMenu();
+            try
+            {
+                Marshal.ThrowExceptionForHR(handler.QueryContextMenu(menu,0,1,0x7fff,0));
+                var labels=NativeMenu.Titles(menu);
+                for(int i=0;i<labels.Length;i++)
+                {
+                    if(!labels[i].EndsWith("\tCtrl+Z",StringComparison.OrdinalIgnoreCase))continue;
+                    int id=GetMenuItemID(menu,i);
+                    if(id<=0 || id>0x7fff || (GetMenuState(menu,(uint)id,0)&3)!=0)continue;
+                    if(execute)
+                    {
+                        var cmd=new Command{cbSize=Marshal.SizeOf(typeof(Command)),hwnd=hwnd,verb=new IntPtr(id-1),show=1};
+                        handler.InvokeCommand(ref cmd);
+                    }
+                    return true;
+                }
+                return false;
+            }
+            finally{DestroyMenu(menu);Marshal.ReleaseComObject(handler);}
+        }
+        // Run Explorer's verbs on exactly these items. Do not suppress confirmation
+        // or force recycling: Explorer owns the user's deletion and clipboard settings.
+        internal static void InvokeVerb(IntPtr hwnd,string[] paths,string verb,bool shift=false)
+        {
+            if(paths.Length==0)return;
+            const int ShiftDown=0x10000000; // CMIC_MASK_SHIFT_DOWN
+            var handler=Context(hwnd,paths);
+            IntPtr name=IntPtr.Zero;
+            try
+            {
+                // A canonical verb does not need numeric menu IDs. Avoid creating
+                // a popup and loading every third-party menu item for a keystroke.
+                name=Marshal.StringToHGlobalAnsi(verb);
+                var cmd=new Command{cbSize=Marshal.SizeOf(typeof(Command)),hwnd=hwnd,verb=name,show=1,mask=shift?ShiftDown:0};
+                handler.InvokeCommand(ref cmd);
+            }
+            finally
+            {
+                if(name!=IntPtr.Zero)Marshal.FreeHGlobal(name);
+                Marshal.ReleaseComObject(handler);
+            }
+        }
         internal static int Populate(HwndSource source,string[] paths,bool show,CommandItem[] commands=null,Action<IntPtr> inspect=null,bool extendedVerbs=false)
         {
             IContextMenu handler=null;
@@ -102,10 +158,7 @@ namespace Qige
                 {
                     try
                     {
-                        handler=ExplorerLayout.WithDesktopView<IContextMenu>(v=>{
-                            var iid=typeof(IContextMenu).GUID;
-                            ((IShellView)v).GetItemObject(0,ref iid,out var ctx);return ctx;
-                        });
+                        handler=DesktopMenu();
                         if(handler!=null)result=handler.QueryContextMenu(menu,0,1,0x7fff,flags);
                     }
                     catch(COMException){}catch(InvalidCastException){}

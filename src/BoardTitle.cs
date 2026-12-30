@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Linq;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -18,6 +19,47 @@ namespace Qige
 
         BoxFrame FindFrame(Box box)=>canvas.Children.OfType<BoxFrame>().FirstOrDefault(f=>f.Original==box);
         internal void RefreshTitle(Box box)=>FindFrame(box)?.RefreshTitle();
+
+        internal void BeginFileRename(Entry item)
+        {
+            if(!FileCommands || item.Kind==Kind.System || !tiles.TryGetValue(item.Key,out var tile))return;
+            EndTitleEdit(true);
+            tile.BringIntoView();UpdateLayout();
+            var label=((StackPanel)tile.Child).Children.OfType<TextBlock>().Last();
+            var pos=label.TranslatePoint(new Point(label.ActualWidth/2,0),canvas);
+            var field=new TextBox{Text=item.Label,FontFamily=Ui.Font,FontSize=12,MaxLength=255,
+                VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(4,1,4,1),
+                TextAlignment=TextAlignment.Center,AllowDrop=false};
+            System.Windows.Automation.AutomationProperties.SetName(field,"文件名称");
+            double width=Math.Min(230,Math.Max(120,tile.ActualWidth+28));
+            var editor=new Border{Width=width,Height=25,Child=new AdornerDecorator{Child=field}};
+            titleEditor=editor;
+            Panel.SetZIndex(editor,110);
+            Put(canvas,editor,Math.Max(0,Math.Min(canvas.Width-width,pos.X-width/2)),
+                Math.Max(0,Math.Min(canvas.Height-editor.Height,pos.Y-3)));
+            finishTitle=save=>{
+                finishTitle=null;titleEditor=null;
+                canvas.Children.Remove(editor);
+                if(!save || string.IsNullOrWhiteSpace(field.Text) || field.Text==item.Label)return;
+                FileCommand(()=>{
+                    string name=WindowsFiles.NewName(item,field.Text);
+                    if(name==Path.GetFileName(item.Path))return;
+                    if(!WindowsFiles.Rename(Handle,item.Path,name))return;
+                    string path=Path.Combine(Path.GetDirectoryName(item.Path),name);
+                    if(File.Exists(path) || Directory.Exists(path))owner.FileRenamed(item,name);
+                });
+            };
+            field.PreviewKeyDown+=(s,e)=>{
+                if(e.Key!=Key.Enter && e.Key!=Key.Tab && e.Key!=Key.Escape)return;
+                e.Handled=true;EndTitleEdit(e.Key!=Key.Escape);Focus();
+            };
+            field.LostKeyboardFocus+=(s,e)=>{if(titleEditor==editor)EndTitleEdit(true);};
+            Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>{
+                if(titleEditor!=editor)return;
+                int dot=item.Kind==Kind.Folder || item.Label!=Path.GetFileName(item.Path)?-1:item.Label.LastIndexOf('.');
+                field.Focus();field.Select(0,dot>0?dot:item.Label.Length);
+            }));
+        }
 
         internal void BeginRename(Box box,bool justCreated=false)
         {
