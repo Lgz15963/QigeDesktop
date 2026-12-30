@@ -49,7 +49,7 @@ namespace Qige
         interface IContextMenu
         {
             [PreserveSig]int QueryContextMenu(IntPtr menu,uint position,uint first,uint last,uint flags);
-            void InvokeCommand(ref Command info);
+            [PreserveSig]int InvokeCommand(ref Command info);
             [PreserveSig]int GetCommandString(UIntPtr id,uint flags,IntPtr reserved,
                 [Out,MarshalAs(UnmanagedType.LPWStr)]StringBuilder text,uint length);
         }
@@ -119,7 +119,9 @@ namespace Qige
                     if(execute)
                     {
                         var cmd=new Command{cbSize=BasicCommandSize,hwnd=hwnd,verb=new IntPtr(id-1),show=1};
-                        handler.InvokeCommand(ref cmd);
+                        int hr=handler.InvokeCommand(ref cmd);
+                        Marshal.ThrowExceptionForHR(hr);
+                        return hr==0;
                     }
                     return true;
                 }
@@ -141,7 +143,9 @@ namespace Qige
                 // a popup and loading every third-party menu item for a keystroke.
                 name=Marshal.StringToHGlobalAnsi(verb);
                 var cmd=new Command{cbSize=BasicCommandSize,hwnd=hwnd,verb=name,show=1,mask=shift?ShiftDown:0};
-                handler.InvokeCommand(ref cmd);
+                int hr=handler.InvokeCommand(ref cmd);
+                Marshal.ThrowExceptionForHR(hr);
+                if(hr==1)throw new COMException("已取消操作",unchecked((int)0x800704C7));
             }
             finally
             {
@@ -223,8 +227,9 @@ namespace Qige
                         if((keys&ModifierKeys.Control)!=0)mask|=0x40000000;
                         var cmd=new Command{cbSize=Marshal.SizeOf(typeof(Command)),hwnd=source.Handle,mask=mask,
                             verb=new IntPtr(id-1),verbW=new IntPtr(id-1),show=1,position=pos};
-                        handler.InvokeCommand(ref cmd);
-                        invoked?.Invoke(verb,keys);
+                        int hr=handler.InvokeCommand(ref cmd);
+                        Marshal.ThrowExceptionForHR(hr);
+                        if(hr==0)invoked?.Invoke(verb,keys);
                     }
                 }
                 return id;

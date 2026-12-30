@@ -22,7 +22,8 @@ try {
         if($LASTEXITCODE -ne 0){ throw '应用程序编译失败' }
     }
     if($Test -or $TestOnly) {
-        & $Compiler @options /define:QIGE_TEST /target:exe /main:Qige.Tests /out:build\Tests.exe @src tests\Tests.cs
+        $testFiles=@(Get-ChildItem -LiteralPath tests -Filter *.cs | ForEach-Object { $_.FullName })
+        & $Compiler @options /define:QIGE_TEST /target:exe /main:Qige.Tests /out:build\Tests.exe @src @testFiles
         if($LASTEXITCODE -ne 0){ throw '测试编译失败' }
         if($Headless) { & '.\build\Tests.exe' --headless }
         else { & '.\build\Tests.exe' }

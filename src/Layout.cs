@@ -139,6 +139,28 @@ namespace Qige
             return extra.Count;
         }
 
+        // Only a transition from present to missing is eligible. An existing gap,
+        // a saved position or an uninstalled application must survive a refresh.
+        internal int ReleaseRemovedFiles(Dictionary<string,Entry> previous,Dictionary<string,Entry> next,
+            IEnumerable<Layout> history,Action<Slot> remember=null)
+        {
+            var removed=new HashSet<string>(Keys);
+            foreach(var item in previous.Values)
+                if(item.Kind!=Kind.System && item.Kind!=Kind.App && item.Kind!=Kind.Folder && !next.ContainsKey(item.Key))
+                    removed.Add(item.Key);
+            if(removed.Count==0)return 0;
+            foreach(var layout in history)
+            {
+                removed.ExceptWith(layout.Slots.Select(s=>s.Key));
+                if(removed.Count==0)return 0;
+            }
+            return Slots.RemoveAll(s=>{
+                if(!removed.Contains(s.Key))return false;
+                remember?.Invoke(s.Copy());
+                return true;
+            });
+        }
+
         internal void Place(IEnumerable<string> keys, string group, int start=0)
         {
             var list=keys.Distinct(Keys).ToList();
@@ -204,10 +226,12 @@ namespace Qige
             // Try the preferred size, then smaller free rectangles. Never overlap an existing box.
             var sizes=from a in Enumerable.Range(2,Math.Min(w,Columns-1)-1)
                       from b in Enumerable.Range(2,Math.Min(h,Rows)-1) orderby a*b descending,a descending select new {a,b};
+            // Keep the first column available for loose icons when possible.
+            foreach(bool leftOnly in new[]{false,true})
             foreach (var size in sizes)
             {
                 box.W=size.a;box.H=size.b;
-                var cells=from col in Enumerable.Range(1,Columns-size.a)
+                var cells=from col in Enumerable.Range(leftOnly?0:1,leftOnly?1:Columns-size.a)
                           from row in Enumerable.Range(0,Rows-size.b+1)
                           orderby x.HasValue ? Math.Abs(x.Value-col)+Math.Abs((y??0)-row) : (Columns-col)*Rows+row
                           select new {col,row};
@@ -218,7 +242,46 @@ namespace Qige
                     Boxes.Add(box);ReflowCovered();return box;
                 }
             }
+            // Dragged fences need not land on integer cells. Try the actual free
+            // strips too, before declaring that the desktop has run out of space.
+            if(TryFreeStrip(box,x,y))
+            {
+                Boxes.Add(box);ReflowCovered();return box;
+            }
             return null;
+        }
+        bool TryFreeStrip(Box box,int? x,int? y)
+        {
+            box.W=BoxDrag.MinWidth/CellWidth;
+            box.H=BoxDrag.MinHeight/BoxDrag.CellHeight;
+            var starts=Boxes.Select(b=>b.Right).Concat(Enumerable.Range(0,Columns).Select(i=>(double)i))
+                .Where(v=>v+box.W<=Columns+Box.Eps).Distinct()
+                .OrderBy(v=>x.HasValue?Math.Abs(v-x.Value):-v);
+            var byTop=Boxes.OrderBy(b=>b.Y).ToArray();
+            foreach(double left in starts)
+            {
+                box.X=left;
+                double top=0;
+                bool Gap(double bottom)
+                {
+                    if(bottom-top<box.H-Box.Eps)return false;
+                    box.Y=Math.Max(top,Math.Min(y??0,bottom-box.H));
+                    if(Fits(box))return true;
+                    // The preferred position may cover the last loose-icon cell.
+                    box.Y=top;
+                    if(Fits(box))return true;
+                    box.Y=bottom-box.H;
+                    return Fits(box);
+                }
+                foreach(var b in byTop)
+                {
+                    if(b.Right<=left+Box.Eps || b.X>=box.Right-Box.Eps)continue;
+                    if(Gap(b.Y))return true;
+                    top=Math.Max(top,b.Bottom);
+                }
+                if(Gap(Rows))return true;
+            }
+            return false;
         }
         internal void Dissolve(Box box)
         {

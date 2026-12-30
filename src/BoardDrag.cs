@@ -59,7 +59,7 @@ namespace Qige
                         else
                         {
                             bool crossDrive=board.pressed!=null && board.owner.Live.TryGetValue(board.pressed,out var source) &&
-                                !Layout.Keys.Equals(System.IO.Path.GetPathRoot(source.Path),System.IO.Path.GetPathRoot(folder.Path));
+                                !Layout.Keys.Equals(System.IO.Path.GetPathRoot(source.Path),System.IO.Path.GetPathRoot(WindowsFiles.FolderPath(folder)));
                             caption.Text=(link?"创建快捷方式到 ":ctrl || (!shift && crossDrive)?"复制到 ":"移动到 ")+folder.Label;
                         }
                         hint.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));

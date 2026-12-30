@@ -14,8 +14,10 @@ namespace Qige
 {
     internal static class Catalog
     {
-        internal static readonly string Personal=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-        internal static readonly string Shared=Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
+        // Resolve again after a folder move or OneDrive redirection. DoNotVerify
+        // lets us distinguish a temporarily offline folder from an empty one.
+        internal static string Personal=>Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory,Environment.SpecialFolderOption.DoNotVerify);
+        internal static string Shared=>Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory,Environment.SpecialFolderOption.DoNotVerify);
         internal static IEnumerable<string> Roots => new[]{Personal,Shared}.Where(Directory.Exists).Distinct(Layout.Keys);
         [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
         struct ProcessEntry
@@ -59,23 +61,51 @@ namespace Qige
             "{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}" };
         static readonly string[] Names = {"回收站","此电脑","用户文件","网络","控制面板"};
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern uint GetDriveType(string root);
-        static readonly Dictionary<string,(long ticks,string target)> LinkTargets=new Dictionary<string,(long,string)>(Layout.Keys);
-        internal static List<Entry> Scan()
+        static readonly Dictionary<string,(long ticks,string target,bool folder)> LinkTargets=
+            new Dictionary<string,(long,string,bool)>(Layout.Keys);
+        static readonly Dictionary<string,(long write,long created,long length)> Stamps=
+            new Dictionary<string,(long,long,long)>(Layout.Keys);
+        static readonly object notificationLock=new object();
+        static HashSet<string> pending;
+        // Watchers run on worker threads. Only the UI thread touches shell images.
+        internal static void NotifyChanged(string path)
+        {
+            if(!string.IsNullOrEmpty(path))lock(notificationLock)
+                (pending??(pending=new HashSet<string>(Layout.Keys))).Add(path);
+        }
+        internal static List<Entry> Scan()=>Scan(null,out _,out _);
+        internal static List<Entry> Scan(IEnumerable<Entry> previous,out bool iconsChanged,out bool incomplete)
         {
             var result=new List<Entry>();
             using(var prefs=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"))
                 for(int i=0;i<Special.Length;++i)
                     if(Convert.ToInt32(prefs?.GetValue(Special[i])??(i==0?0:1))==0)
                         result.Add(new Entry {Key="shell:"+Special[i],Kind=Kind.System,Label=Names[i],Path="shell:::"+Special[i]});
+            result.AddRange(ScanDirectories(Personal,Shared,previous,out iconsChanged,out incomplete));
+            return result;
+        }
+        static bool AccessFailed(Exception ex)=>ex is IOException || ex is UnauthorizedAccessException ||
+            ex is System.Security.SecurityException;
+        internal static List<Entry> ScanDirectories(string personal,string shared,IEnumerable<Entry> previous,
+            out bool iconsChanged,out bool incomplete)
+        {
+            var result=new List<Entry>();
+            var seen=new HashSet<string>(Layout.Keys);
+            var observed=new HashSet<string>(Layout.Keys);
+            iconsChanged=false;incomplete=false;
+            HashSet<string> changes;
+            lock(notificationLock){changes=pending;pending=null;}
             object shellLink=null;
             System.Text.StringBuilder pathBuffer=null;
             try
             {
-                foreach(string root in Roots)
+                foreach(string root in new[]{personal,shared}.Distinct(Layout.Keys))
                 {
-                    string prefix=Layout.Keys.Equals(root,Personal)?"user:":"public:";
+                    string prefix=Layout.Keys.Equals(root,personal)?"user:":"public:";
+                    bool failed=false;
                     try
                     {
+                        if(string.IsNullOrEmpty(root))throw new DirectoryNotFoundException();
                         foreach(var info in new DirectoryInfo(root).EnumerateFileSystemInfos())
                         {
                             try
@@ -86,6 +116,16 @@ namespace Qige
                                 var name=info.Name;
                                 if (!folder && name.Equals("desktop.ini",StringComparison.OrdinalIgnoreCase))continue;
                                 var path=info.FullName;
+                                var stamp=(info.LastWriteTimeUtc.Ticks,info.CreationTimeUtc.Ticks,
+                                    info is System.IO.FileInfo file?file.Length:0L);
+                                if(changes?.Contains(path)==true ||
+                                    (Stamps.TryGetValue(path,out var prior) && !prior.Equals(stamp)))
+                                {
+                                    iconsChanged=true;Icons.Remove(path);
+                                    LinkTargets.Remove(path);
+                                }
+                                observed.Add(path);Stamps[path]=stamp;
+                                if(!seen.Add(prefix+name))continue;
                                 if (!folder && name.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase) &&
                                     BrokenLocalExe(path,info.LastWriteTimeUtc.Ticks,ref shellLink,ref pathBuffer)) continue;
                                 var kind=Entry.Classify(path,folder);
@@ -93,15 +133,29 @@ namespace Qige
                                     name.EndsWith(".url",StringComparison.OrdinalIgnoreCase))?Path.GetFileNameWithoutExtension(name):name;
                                 result.Add(new Entry {Key=prefix+name,Label=label,Path=path,Kind=kind});
                             }
-                            catch(IOException) {}
-                            catch(UnauthorizedAccessException) {}
+                            catch(Exception ex) when(AccessFailed(ex)){failed=true;}
                         }
                     }
-                    catch(IOException e){ Storage.Log(e); }
-                    catch(UnauthorizedAccessException e){ Storage.Log(e); }
+                    catch(Exception ex) when(AccessFailed(ex)){failed=true;}
+                    if(!failed)continue;
+                    incomplete=true;
+                    // Only preserve missing rows from the same root. Mixing old
+                    // and redirected paths can send file operations to the wrong place.
+                    if(previous!=null)
+                        foreach(var entry in previous)
+                            if(entry.Key.StartsWith(prefix,StringComparison.OrdinalIgnoreCase) &&
+                                Layout.Keys.Equals(Path.GetDirectoryName(entry.Path),root) && seen.Add(entry.Key))
+                            {
+                                observed.Add(entry.Path);result.Add(entry);
+                                if(changes?.Contains(entry.Path)==true)NotifyChanged(entry.Path);
+                            }
                 }
             }
             finally { if(shellLink!=null) Marshal.ReleaseComObject(shellLink); }
+            foreach(string path in Stamps.Keys.Where(p=>!observed.Contains(p)).ToList())
+            {
+                Stamps.Remove(path);LinkTargets.Remove(path);Icons.Remove(path);
+            }
             return result;
         }
         // Read only the raw link target without resolving, opening or saving the shortcut.
@@ -111,6 +165,11 @@ namespace Qige
         {
             [PreserveSig] int GetPath([Out,MarshalAs(UnmanagedType.LPWStr)]System.Text.StringBuilder path,
                 int length,IntPtr data,uint flags);
+        }
+        internal static string FolderLink(Entry e)
+        {
+            if(e?.Path==null || !e.Path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase))return null;
+            return LinkTargets.TryGetValue(e.Path,out var link) && link.folder?link.target:null;
         }
         private static bool BrokenLocalExe(string file,long writeTicks,ref object link,ref System.Text.StringBuilder buffer)
         {
@@ -131,18 +190,18 @@ namespace Qige
                     if(((IShellLinkW)link).GetPath(buffer,buffer.Capacity,IntPtr.Zero,4)==0)
                     {
                         var expanded=Environment.ExpandEnvironmentVariables(buffer.ToString());
-                        if(expanded.Length>=4 && expanded[1]==':' && expanded[2]=='\\' &&
-                            expanded.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
-                            target=expanded;
+                        // Never probe an unavailable UNC target or mapped network drive.
+                        if(expanded.Length>=3 && expanded[1]==':' && expanded[2]=='\\')
+                            target=Path.GetFullPath(expanded);
                     }
                 }
                 catch(Exception) { } // Packaged apps, shell links and protected targets remain available.
-                LinkTargets[file]=(writeTicks,target);
             }
+            LinkTargets[file]=(writeTicks,target,false);
             if(target==null || GetDriveType(target.Substring(0,3))!=3)return false;
-            try { File.GetAttributes(target); }
-            catch(FileNotFoundException){return true;}
-            catch(DirectoryNotFoundException){return true;}
+            try { LinkTargets[file]=(writeTicks,target,(File.GetAttributes(target)&FileAttributes.Directory)!=0); }
+            catch(FileNotFoundException){return target.EndsWith(".exe",StringComparison.OrdinalIgnoreCase);}
+            catch(DirectoryNotFoundException){return target.EndsWith(".exe",StringComparison.OrdinalIgnoreCase);}
             catch(Exception) { }
             return false;
         }
@@ -175,7 +234,7 @@ namespace Qige
         [DllImport("user32.dll")]static extern bool DestroyIcon(IntPtr icon);
         // SHIL_EXTRALARGE follows Windows icon scaling (72 physical pixels at 150%).
         // Preserve the overlay returned for this particular shell item, including shortcut arrows.
-        const int ExtraLarge=2, Transparent=1;
+        const int ExtraLarge=2, Jumbo=4, Transparent=1;
         const uint Pidl=0x8, AddOverlays=0x20, OverlayIndex=0x40, FileIcon=0x100, SystemIconIndex=0x4000;
         [ComImport,Guid("46EB5926-582E-4017-9FDF-E8998DAA0950"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IImageList
@@ -193,18 +252,37 @@ namespace Qige
             image.Freeze();
             return image;
         }
-        static BitmapSource LargeIcon(int index)
+        static byte[] scratch;
+        static BitmapSource JumboIcon(IntPtr handle,int size)
+        {
+            // Downsample before caching. Some providers put a tiny icon in a
+            // mostly transparent 256px tile. Prefer the regular icon in that case.
+            var image=Imaging.CreateBitmapSourceFromHIcon(handle,Int32Rect.Empty,
+                BitmapSizeOptions.FromWidthAndHeight(size,size));
+            if(image.PixelWidth!=size || image.PixelHeight!=size)return null;
+            if(image.Format!=PixelFormats.Pbgra32)
+                image=new FormatConvertedBitmap(image,PixelFormats.Pbgra32,null,0);
+            int stride=size*4,bytes=stride*size;
+            if(scratch==null || scratch.Length<bytes)scratch=new byte[bytes];
+            image.CopyPixels(scratch,stride,0);
+            int count=0;
+            for(int i=3;i<bytes;i+=4)if(scratch[i]>=32)count++;
+            if(count<size*size/12)return null;
+            var copy=BitmapSource.Create(size,size,96,96,PixelFormats.Pbgra32,null,scratch,stride);
+            copy.Freeze();return copy;
+        }
+        static BitmapSource LargeIcon(int index,int size=0)
         {
             var iid=typeof(IImageList).GUID;
             IImageList list=null;
             IntPtr handle=IntPtr.Zero;
             try
             {
-                if(SHGetImageList(ExtraLarge,ref iid,out list)<0 || list==null)return null;
+                if(SHGetImageList(size==0?ExtraLarge:Jumbo,ref iid,out list)<0 || list==null)return null;
                 int overlay=(int)((uint)index>>24);
                 if(overlay>15 || list.GetIcon(index&0xffffff,Transparent|(overlay<<8),out handle)<0 || handle==IntPtr.Zero)
                     return null;
-                return CopyIcon(handle);
+                return size==0?CopyIcon(handle):JumboIcon(handle,size);
             }
             catch(Exception) {return null;} // Keep the standard HICON for unsupported shell providers.
             finally
@@ -213,17 +291,52 @@ namespace Qige
                 if(list!=null)Marshal.ReleaseComObject(list);
             }
         }
-        static readonly Dictionary<string,ImageSource> Icons=new Dictionary<string,ImageSource>(Layout.Keys);
+        sealed class IconSet
+        {
+            internal BitmapSource Standard,Large;
+            internal int Index,Requested;
+            internal bool CanEnlarge;
+        }
+        static readonly Dictionary<string,IconSet> Icons=new Dictionary<string,IconSet>(Layout.Keys);
         internal static void Prune(IEnumerable<Entry> entries)
         {
             var paths=new HashSet<string>(entries.Select(e=>e.Path),Layout.Keys);
             foreach(var old in Icons.Keys.Where(k=>!paths.Contains(k)).ToList()) Icons.Remove(old);
             foreach(var old in LinkTargets.Keys.Where(k=>!paths.Contains(k)).ToList()) LinkTargets.Remove(old);
         }
-        internal static void RefreshIcons(){Icons.Clear();LinkTargets.Clear();}
+        internal static void RefreshIcons()
+        {
+            Icons.Clear();scratch=null;
+            // F5 must also reload a replaced shortcut with preserved timestamps.
+            // Keep the last target usable across DPI changes until the next scan.
+            foreach(var file in LinkTargets.Keys.ToArray())
+            {
+                var link=LinkTargets[file];
+                LinkTargets[file]=(-1,link.target,link.folder);
+            }
+        }
+        internal static ImageSource DesktopIcon(Entry e,double pixels)
+        {
+            var normal=Icon(e);
+            if(normal==null || !Icons.TryGetValue(e.Path,out var cached) || !cached.CanEnlarge)return normal;
+            if(pixels<=cached.Standard.PixelWidth+1)
+            {
+                cached.Large=null;cached.Requested=0;
+                return normal;
+            }
+            // Keep at most one enlarged size per path. Adjacent Ctrl+wheel
+            // steps reuse the same bucket, including a failed high-res attempt.
+            int size=(int)Math.Min(256,Math.Ceiling(pixels/32)*32);
+            if(cached.Requested!=size)
+            {
+                cached.Large=LargeIcon(cached.Index,size);
+                cached.Requested=size;
+            }
+            return cached.Large??normal;
+        }
         internal static ImageSource Icon(Entry e)
         {
-            if(Icons.TryGetValue(e.Path,out ImageSource cached))return cached;
+            if(Icons.TryGetValue(e.Path,out var cached))return cached.Standard;
             IntPtr pidl=IntPtr.Zero;
             FileInfo info=new FileInfo();
             try
@@ -238,7 +351,7 @@ namespace Qige
                     if(info.hIcon==IntPtr.Zero)return null;
                     image=CopyIcon(info.hIcon);
                 }
-                Icons[e.Path]=image;
+                Icons[e.Path]=new IconSet{Standard=image,Index=info.iconIndex,CanEnlarge=result!=IntPtr.Zero};
                 return image;
             }
             catch(Exception) {}

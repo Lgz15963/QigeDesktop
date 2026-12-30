@@ -16,7 +16,7 @@ using System.Web.Script.Serialization;
 
 namespace Qige
 {
-    internal static class Tests
+    internal static partial class Tests
     {
         static void IntegrationTest()
         {
@@ -928,6 +928,7 @@ namespace Qige
             Check(!Catalog.RunningInSession(new[]{Guid.NewGuid().ToString("N")+".exe"}),"false positive process match");
             RenderOptions.ProcessRenderMode=RenderMode.SoftwareOnly;
             var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};Ui.Init(app);
+            SelectionRegression(dir);
             MeterTest();
             var actual=Native.Main();
             var handle=Native.ShellList();
@@ -1068,6 +1069,7 @@ namespace Qige
                 try
                 {
                     LayoutTests();SpacingTests();RoundTrip(dir);IntegrationTest();
+                    LayoutRegression();StorageRegression(dir);HostRegression();DropRegression(dir);DesktopRegression(dir);
                     if(args.Contains("--headless"))Console.WriteLine("SKIP  interactive Windows desktop tests (headless build)");
                     else UiTest(dir);
                 }

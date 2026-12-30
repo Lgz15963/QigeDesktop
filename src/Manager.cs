@@ -10,7 +10,7 @@ using Forms=System.Windows.Forms;
 
 namespace Qige
 {
-    internal sealed class Manager : IDisposable
+    internal sealed partial class Manager : IDisposable
     {
         internal State Data;
         internal Storage Store;
@@ -25,7 +25,8 @@ namespace Qige
         internal bool Active=>host?.Attached==true;
         internal bool Conflict,Demo,Exiting;
         internal bool CanUndo=>undo.Count>0;
-        internal bool FileUndoPending;
+        internal bool FileUndoPending=>fileDepth.Count>0 && fileDepth.Last()==undo.Count;
+        readonly List<int> fileDepth=new List<int>();
         internal Dashboard Panel;
         internal TaskbarMonitor Monitor;
         readonly List<Layout> undo=new List<Layout>();
@@ -34,7 +35,7 @@ namespace Qige
             new System.Collections.Concurrent.ConcurrentQueue<RenamedEventArgs>();
         readonly DispatcherTimer poll=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(700)};
         int dirty,ticks,failedSync;
-        bool busy,refreshForDpi,refreshForArea;
+        bool busy,refreshForDpi,refreshForArea,refreshAfterRename;
         bool Interacting=>desktop?.Interacting==true || Panel?.Preview.Interacting==true;
         DesktopHost host;
         Board desktop;
@@ -100,19 +101,7 @@ namespace Qige
                 tray.ContextMenuStrip=menu;
                 Monitor=new TaskbarMonitor();
                 Monitor.Configure(Data.Monitor);
-                foreach(string root in Catalog.Roots)
-                {
-                    try
-                    {
-                        var watcher=new FileSystemWatcher(root);
-                        watcher.NotifyFilter=NotifyFilters.FileName|NotifyFilters.DirectoryName|NotifyFilters.Attributes|NotifyFilters.LastWrite;
-                        watcher.Changed+=Changed;watcher.Created+=Changed;watcher.Deleted+=Changed;
-                        watcher.Renamed+=(s,e)=>{renamed.Enqueue(e);QueueRefresh();};
-                        watcher.Error+=(s,e)=>Interlocked.Exchange(ref dirty,1);
-                        watcher.EnableRaisingEvents=true;watchers.Add(watcher);
-                    }
-                    catch(Exception ex){Storage.Log(ex);}
-                }
+                SyncWatchers();
                 poll.Tick+=Tick;poll.Start();
                 if(Data.Enabled && !Conflict)Attach(false);
             }
@@ -134,44 +123,34 @@ namespace Qige
             Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,
                 new Action(()=>{if(!Exiting && Active)RefreshFiles(false);}));
         }
-        void Changed(object sender,FileSystemEventArgs args)=>QueueRefresh();
+        void Changed(object sender,FileSystemEventArgs args){Catalog.NotifyChanged(args.FullPath);QueueRefresh();}
 
         internal void FileRenamed(Entry item,string leaf)
         {
             string prefix=item.Key.StartsWith("public:",StringComparison.OrdinalIgnoreCase)?"public:":"user:";
-            ReplaceKey(item.Key,prefix+leaf);
-            FileUndoPending=true;Persist();QueueRefresh();
+            var key=prefix+leaf;
+            ReplaceKeys(new Dictionary<string,string>(Layout.Keys){{item.Key,key}});
+            // A second rename can arrive before the first directory refresh.
+            // Start its chain at the name that the shell already confirmed.
+            Live.Remove(item.Key);
+            Live[key]=new Entry{Key=key,Label=leaf,Kind=item.Kind,Path=Path.Combine(Path.GetDirectoryName(item.Path),leaf)};
+            refreshAfterRename=true;
+            RecordFileAction();Persist();QueueRefresh();
         }
-        void ReplaceKey(string oldKey,string key)
+        internal void ReplaceKeys(Dictionary<string,string> map)
         {
             void Update(Layout layout)
             {
-                var slot=layout.Find(oldKey);
-                if(slot==null)return;
-                var reserved=layout.Find(key);
-                if(reserved!=null && reserved!=slot)layout.Slots.Remove(reserved);
-                slot.Key=key;
+                var targets=new HashSet<string>(Layout.Keys);
+                foreach(var slot in layout.Slots)
+                    if(map.TryGetValue(slot.Key,out var key))targets.Add(key);
+                layout.Slots.RemoveAll(s=>targets.Contains(s.Key) && !map.ContainsKey(s.Key));
+                foreach(var slot in layout.Slots)
+                    if(map.TryGetValue(slot.Key,out var key))slot.Key=key;
             }
             Update(Data.Current);
             foreach(var state in undo)Update(state);
         }
-        // Explorer's Undo and its own Rename command also raise rename events.
-        // Only adopt a paired change between two items in the same desktop root.
-        bool ApplyRenames(Dictionary<string,Entry> next)
-        {
-            bool changed=false;
-            while(renamed.TryDequeue(out var evt))
-            {
-                if(string.IsNullOrEmpty(evt.OldName) || string.IsNullOrEmpty(evt.Name))continue;
-                string prefix=Layout.Keys.Equals(Path.GetDirectoryName(evt.FullPath),Catalog.Personal)?"user:":"public:";
-                string before=prefix+evt.OldName,after=prefix+evt.Name;
-                if(!Live.ContainsKey(before) || next.ContainsKey(before) || !next.ContainsKey(after) ||
-                    Data.Current.Find(before)==null || Live.ContainsKey(after))continue;
-                ReplaceKey(before,after);changed=true;
-            }
-            return changed;
-        }
-
         async void Tick(object sender,EventArgs args)
         {
             if(Exiting || busy)return;
@@ -189,11 +168,15 @@ namespace Qige
                         Panel?.UpdateStatus();
                     }
                 }
-                if(Interlocked.Exchange(ref dirty,0)==1 || ticks%90==0)RefreshFiles(false);
+                if(ticks%5==0 || resetWatchers!=0)SyncWatchers();
+                if(Interlocked.Exchange(ref dirty,0)==1 || ticks%90==0 || (retryScan && ticks%5==0))RefreshFiles(false);
+                if(!Interacting)FlushDrops();
                 MonitorArea current;
                 try{current=Native.Main();}catch(InvalidOperationException){return;}
                 if(!Area.Equals(current))
                 {
+                    desktop?.CancelGeometryInteraction();
+                    Panel?.Preview.CancelGeometryInteraction();
                     viewList=IntPtr.Zero;
                     refreshForDpi|=current.Dpi!=Area.Dpi;
                     refreshForArea=true;
@@ -225,23 +208,28 @@ namespace Qige
             // Defer file watcher redraws until the drag or IME composition has finished.
             if(!force && Interacting)
             {Interlocked.Exchange(ref dirty,1);return;}
-            var next=Catalog.Scan().ToDictionary(e=>e.Key,Layout.Keys);
-            bool relabeled=ApplyRenames(next);
-            bool changed=next.Count!=Live.Count || next.Any(p=>!Live.TryGetValue(p.Key,out var old) || old.Label!=p.Value.Label || old.Kind!=p.Value.Kind);
+            if(force){SyncWatchers();Catalog.RefreshIcons();}
+            var next=Catalog.Scan(Live.Values,out bool iconsChanged,out bool incomplete).ToDictionary(e=>e.Key,Layout.Keys);
+            retryScan=incomplete;
+            bool complete=!incomplete && !rootsChanged;
+            if(!incomplete)rootsChanged=false;
+            bool relabeled=!incomplete && ApplyRenames(next);
+            bool changed=next.Count!=Live.Count || next.Any(p=>!Live.TryGetValue(p.Key,out var old) || old.Label!=p.Value.Label ||
+                old.Kind!=p.Value.Kind || !Layout.Keys.Equals(old.Path,p.Value.Path));
+            if(!complete)shellSelection=null;
             if(shellSelection!=null && (changed || DateTime.UtcNow>=shellActionUntil))
             {
                 if(changed && DateTime.UtcNow<shellActionUntil &&
                     (shellSelection.Length==0 ? next.Count>Live.Count :
                      Live.Any(p=>!next.ContainsKey(p.Key) && shellSelection.Contains(p.Value.Path,Layout.Keys))))
-                    FileUndoPending=true;
+                    RecordFileAction();
                 shellSelection=null;
             }
-            if(force)Catalog.RefreshIcons();
             bool spacingChanged=(force || ticks%90==0) && ReadSpacing();
-            if(!changed && !force && !spacingChanged)return;
-            Live=next;Catalog.Prune(next.Values);
-            int added=Data.Current.Reconcile(Live.Values);
-            if(added>0 || relabeled)Persist();
+            if(!changed && !force && !spacingChanged && !iconsChanged && !relabeled && !refreshAfterRename)return;
+            refreshAfterRename=false;
+            if(ReconcileDesktop(next,complete) || relabeled)Persist();
+            Catalog.Prune(next.Values);
             Paint();
             if(force)Note("已刷新桌面");
         }
@@ -315,21 +303,41 @@ namespace Qige
             }
 #endif
         }
+        // Each shell operation remembers the number of older layout changes.
+        // Explicit layout undo in the dashboard leaves Explorer's undo stack intact.
+        internal void RecordFileAction()
+        {
+            shellSelection=null;
+            fileDepth.Add(undo.Count);
+            if(fileDepth.Count>128)fileDepth.RemoveAt(0);
+        }
+        internal void ConsumeFileUndo()
+        {
+            shellSelection=null;
+            if(fileDepth.Count>0)fileDepth.RemoveAt(fileDepth.Count-1);
+        }
         void Remember(Layout before)
         {
             shellSelection=null;
-            FileUndoPending=false;
-            undo.Add(before);if(undo.Count>32)undo.RemoveAt(0);
+            undo.Add(before);
+            if(undo.Count<=32)return;
+            undo.RemoveAt(0);
+            for(int i=0;i<fileDepth.Count;i++)fileDepth[i]=Math.Max(0,fileDepth[i]-1);
         }
-        internal void Change(Action<Layout> update,string note=null)
+        internal void Change(Action<Layout> update,string note=null,bool preservePositions=true,bool remember=true)
         {
             var before=Data.Current.Copy();
             try
             {
                 update(Data.Current);
+                if(preservePositions)
+                {
+                    IconGrid.KeepLoosePositions(before,Data.Current,Area,Pitch);
+                    if(View.Auto && LooseItemsChanged(before,Data.Current))Data.Current.ArrangeLoose(Live);
+                }
                 Data.Current.Validate();
                 if(!Persist()){Data.Current=before;Paint();return;}
-                Remember(before);
+                if(remember)Remember(before);
                 Paint();Note(note);
             }
             catch
@@ -341,11 +349,13 @@ namespace Qige
         internal void Undo()
         {
             if(!CanUndo)return;
-            FileUndoPending=false;
+            shellSelection=null;
             var before=Data.Current;
             Data.Current=undo.Last();Data.Current.Reconcile(Live.Values);
             if(!Persist()){Data.Current=before;return;}
-            undo.RemoveAt(undo.Count-1);ResetView();Paint();Note("已撤销上一步");
+            undo.RemoveAt(undo.Count-1);
+            for(int i=fileDepth.Count-1;i>=0 && fileDepth[i]>undo.Count;i--)fileDepth[i]=undo.Count;
+            ResetView();Paint();Note("已撤销上一步");
         }
         internal void Note(string text)
         {
@@ -356,7 +366,7 @@ namespace Qige
         internal void Organize()
         {
             RefreshFiles(false);ResetView();
-            Change(m=>m.Organize(Live.Values,Data.GroupApps),"已按类型整理，手动格子保持不变");
+            Change(m=>m.Organize(Live.Values,Data.GroupApps),"已按类型整理，手动格子保持不变",preservePositions:false);
         }
         internal void Create(IEnumerable<string> keys=null,int? x=null,int? y=null,Board source=null)
         {
@@ -408,7 +418,7 @@ namespace Qige
             int missing=shot.Layout.Slots.Count(s=>!Live.ContainsKey(s.Key));
             int added=Live.Keys.Count(k=>shot.Layout.Find(k)==null);
             ResetView();
-            Change(m=>Data.Restore(shot,Live.Values),"已还原，保留 "+missing+" 个空位，新增 "+added+" 项");
+            Change(m=>Data.Restore(shot,Live.Values),"已还原，保留 "+missing+" 个空位，新增 "+added+" 项",preservePositions:false);
         }
         internal void Forget(Snapshot shot)
         {
@@ -441,8 +451,13 @@ namespace Qige
             try
             {
                 Area=Native.Main();
-                ReadSpacing();
-                if(host==null)host=new DesktopHost(()=>desktop=new Board(this,true));
+                if(host==null)host=new DesktopHost(()=>{
+                    var next=ExplorerLayout.ReadView();
+                    if(next!=null){View=next;SystemSpacing=next.Spacing??SystemSpacing;}
+                    else View.Hidden=Rescue.IconsHiddenByChoice();
+                    viewList=next==null?IntPtr.Zero:Native.ShellList();
+                    return desktop=new Board(this,true);
+                });
                 host.Sync(Area);
                 failedSync=0;
                 if(trayEnable!=null)trayEnable.Text="暂停桌面";

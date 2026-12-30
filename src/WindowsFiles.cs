@@ -7,13 +7,15 @@ using System.Runtime.InteropServices;
 namespace Qige
 {
     // The shell owns collision prompts, elevation and undo history.
-    internal static class WindowsFiles
+    internal static partial class WindowsFiles
     {
         [ComImport,Guid("3AD05575-8857-4850-9277-11B85BDB8E09")]class FileOperation {}
         [ComImport,Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         internal interface IShellItem
         {
             void BindToHandler(IntPtr context,ref Guid handler,ref Guid iid,[MarshalAs(UnmanagedType.Interface)]out IDropTarget target);
+            void GetParent();
+            [PreserveSig]int GetDisplayName(uint kind,[MarshalAs(UnmanagedType.LPWStr)]out string name);
         }
         [ComImport,Guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IFileOperation
@@ -24,7 +26,11 @@ namespace Qige
             void SetOwnerWindow(IntPtr hwnd);
             void ApplyPropertiesToItem();void ApplyPropertiesToItems();
             void RenameItem(IShellItem item,[MarshalAs(UnmanagedType.LPWStr)]string name,IntPtr sink);
-            void RenameItems();void MoveItem();void MoveItems();void CopyItem();void CopyItems();
+            void RenameItems();
+            void MoveItem(IShellItem source,IShellItem folder,IntPtr name,ITransferSink progress);
+            void MoveItems();
+            void CopyItem(IShellItem source,IShellItem folder,IntPtr name,ITransferSink progress);
+            void CopyItems();
             void DeleteItem();void DeleteItems();void NewItem();
             void PerformOperations();
             [return:MarshalAs(UnmanagedType.Bool)]bool GetAnyOperationsAborted();

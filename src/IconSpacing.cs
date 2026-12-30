@@ -31,10 +31,11 @@ namespace Qige
         internal readonly int PageCount;
         readonly Layout layout;
         readonly int[] saved,savedRank,visible,visibleRank;
-        readonly int columns,rows;
+        readonly int columns,rows,unpagedCapacity;
         readonly double dx,dy;
 
-        internal IconGrid(Layout model,MonitorArea area,Size pixels)
+        internal IconGrid(Layout model,MonitorArea area,Size pixels):this(model,area,pixels,null){}
+        IconGrid(Layout model,MonitorArea area,Size pixels,bool? keepPages)
         {
             layout=model;
             double width=model.Columns*model.CellWidth,height=model.Rows*BoxDrag.CellHeight;
@@ -69,8 +70,11 @@ namespace Qige
             }
             // The pager floats at the lower left. Reserve its footprint only when
             // needed, so paging never changes the scale or position of a box.
+            unpagedCapacity=free.Count;
             int last=model.Slots.Where(s=>s.BoxId=="").Select(s=>Rank(s.Index)).DefaultIfEmpty().Max();
-            if(last>=free.Count)
+            bool paged=keepPages.HasValue ? keepPages.Value || model.Slots.Count(s=>s.BoxId=="")>free.Count :
+                last>=free.Count;
+            if(paged)
             {
                 double dip=area.Dpi/96.0/Scale;
                 var remaining=free.Where(cell=>cell/rows*dx>=150*dip || (cell%rows+1)*dy<=height-42*dip).ToList();
@@ -101,7 +105,67 @@ namespace Qige
             PageCount=1+last/visible.Length;
         }
 
+        // A small box movement may cover a new reference column without covering
+        // any new on-screen cell. Remap by visible cell, not by the rank left after
+        // removing occupied reference cells. Never do this on load or display change.
+        internal static void KeepLoosePositions(Layout before,Layout after,MonitorArea area,Size pixels)
+        {
+            if(before.Columns!=after.Columns || before.Rows!=after.Rows || before.CellWidth!=after.CellWidth)return;
+            if(before.Boxes.Count==after.Boxes.Count && before.Boxes.Zip(after.Boxes,
+                (a,b)=>a.X==b.X && a.Y==b.Y && a.W==b.W && a.H==b.H).All(same=>same))return;
+            var previous=before.Slots.Where(s=>s.BoxId=="").ToDictionary(s=>s.Key,Layout.Keys);
+            var loose=after.Slots.Where(s=>s.BoxId=="").OrderBy(s=>s.Index).ToArray();
+            if(previous.Count==0 || loose.Length==0)return;
+            var original=new IconGrid(before,area,pixels);
+            void Remap(bool keepPages)
+            {
+                var target=new IconGrid(after,area,pixels,keepPages);
+                // A fallback to the reference grid changes the cell dimensions.
+                if(original.dx!=target.dx || original.dy!=target.dy)return;
+                var occupied=new HashSet<int>();
+                var displaced=new List<Slot>();
+                int last=-1;
+                foreach(var slot in loose)
+                {
+                    if(previous.TryGetValue(slot.Key,out var old))
+                    {
+                        int rank=original.Rank(old.Index);
+                        int page=rank/original.visible.Length;
+                        int cell=original.visible[rank%original.visible.Length];
+                        int inPage=target.visibleRank[cell];
+                        if(inPage>=0 && (page==0 || keepPages))
+                        {
+                            long place=(long)page*target.visible.Length+inPage;
+                            long index=target.IndexAt(place);
+                            if(index<=5000000)
+                            {
+                                slot.Index=(int)index;
+                                slot.OffsetX=old.OffsetX;slot.OffsetY=old.OffsetY;
+                                occupied.Add((int)place);last=Math.Max(last,(int)place);
+                                continue;
+                            }
+                        }
+                    }
+                    displaced.Add(slot);
+                }
+                // Give existing icons priority over items released by a dissolved box.
+                int next=0;
+                foreach(var slot in displaced)
+                {
+                    while(occupied.Contains(next))next++;
+                    slot.Index=(int)target.IndexAt(next);
+                    slot.OffsetX=slot.OffsetY=0;
+                    last=Math.Max(last,next++);
+                }
+                // If the last page disappeared, account for the cells previously
+                // reserved under the pager before committing the final positions.
+                if(keepPages && last<target.unpagedCapacity)Remap(false);
+            }
+            Remap(original.PageCount>1);
+        }
+
         int Rank(int index)=>index/layout.Capacity*saved.Length+savedRank[index%layout.Capacity];
+        long IndexAt(long rank)=>rank/saved.Length*layout.Capacity+saved[rank%saved.Length];
         Rect Bounds(int cell)=>new Rect(cell/rows*dx,cell%rows*dy,dx,dy);
         internal bool Locate(int index,int page,out Rect rect)
         {
@@ -118,8 +182,8 @@ namespace Qige
             int rank=visibleRank[cell];
             if(rank<0)return null;
             rect=Bounds(cell);
-            rank+=page*visible.Length;
-            return rank/saved.Length*layout.Capacity+saved[rank%saved.Length];
+            long index=IndexAt(rank+(long)page*visible.Length);
+            return index<=5000000?(int?)index:null;
         }
     }
 }

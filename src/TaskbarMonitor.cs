@@ -131,8 +131,22 @@ namespace Qige
             }
             Add(bar.Right);
             if(gaps.Count==0)return Rect.Empty;
-            var gap=position==BarSide.Tray?gaps.Last():position==BarSide.Apps?gaps.First():gaps.OrderByDescending(g=>g.Width).First();
-            double x=position==BarSide.Apps?gap.X:position==BarSide.Tray?gap.Right-width:gap.X+(gap.Width-width)/2;
+            double x;
+            if(position==BarSide.Tray)x=gaps.Last().Right-width;
+            else if(position==BarSide.Apps)
+            {
+                // Centred Win11 buttons leave gaps on both sides. Prefer the
+                // edge beside the buttons, not the outer edge by the widgets.
+                double middle=bar.Left+bar.Width/2;
+                var gap=gaps.OrderBy(g=>Math.Max(0,Math.Max(g.Left-middle,middle-g.Right)))
+                    .ThenByDescending(g=>g.Left).First();
+                x=gap.Right<middle?gap.Right-width:gap.Left;
+            }
+            else
+            {
+                var gap=gaps.OrderByDescending(g=>g.Width).First();
+                x=gap.Left+(gap.Width-width)/2;
+            }
             return new Rect(Math.Round(x),bar.Y,width,bar.Height);
         }
 

@@ -33,7 +33,7 @@ namespace Qige
             while(hit!=null && hit!=canvas)
             {
                 if(hit is Border tile && tile.Tag is Entry item)
-                    return item.Kind==Kind.Folder || WindowsFiles.IsRecycleBin(item)?item:null;
+                    return WindowsFiles.FolderPath(item)!=null?item:null;
                 hit=VisualTreeHelper.GetParent(hit);
             }
             return null;
@@ -69,12 +69,13 @@ namespace Qige
         }
 
         internal Action<IntPtr,string[],string,bool> RunVerb=ShellMenus.InvokeVerb;
+        internal Func<IntPtr,bool,bool> RunUndo=ShellMenus.FileUndo;
         void DeleteFiles(string[] paths,bool shift)
         {
             if(paths.Length==0)return;
             FileCommand(()=>{
                 RunVerb(Handle,paths,"delete",shift);
-                if(!shift)owner.FileUndoPending=true;
+                if(!shift)owner.RecordFileAction();
             });
         }
         static DataObject DragData(string[] paths)
@@ -100,30 +101,34 @@ namespace Qige
             var paths=Paths(keys);
             if(paths.Length==0)return;
             if(WindowsFiles.IsRecycleBin(target)){DeleteFiles(paths,(modifiers&ModifierKeys.Shift)!=0);return;}
-            if(!WindowsFiles.CanTransfer(paths,target.Path))return;
+            string destination=WindowsFiles.FolderPath(target);
+            if(destination==null || !WindowsFiles.CanTransfer(paths,destination))return;
             FileCommand(()=>{
                 const DragDropEffects allowed=DragDropEffects.Copy|DragDropEffects.Move|DragDropEffects.Link;
-                try{ShellDrag(DragData(paths),p,DropKeys(modifiers),allowed,true,target);}
+                try
+                {
+                    if(ShellDrag(DragData(paths),p,DropKeys(modifiers),allowed,true,target)==DragDropEffects.None)
+                        owner.ExpectShellAction(paths);
+                }
                 finally{LeaveFolder();}
             });
         }
 
         internal bool FileKey(Key key,ModifierKeys modifiers,bool repeat)
         {
-            if(EditingTitle || fileBusy || pressed!=null || rubber!=null || cancelTransform!=null || owner.Demo)return false;
+            if(!FileCommands || EditingTitle || fileBusy || pressed!=null || rubber!=null || cancelTransform!=null)return false;
             bool plain=modifiers==ModifierKeys.None;
             bool ctrl=modifiers==ModifierKeys.Control;
-            if(FileCommands && ctrl && key==Key.Z && (owner.FileUndoPending || !owner.CanUndo))
+            if(ctrl && key==Key.Z && (owner.FileUndoPending || !owner.CanUndo))
             {
                 if(!repeat)FileCommand(()=>{
-                    if(!ShellMenus.FileUndo(Handle,true))owner.Note("Windows 当前没有可撤销的文件操作");
-                    owner.FileUndoPending=false;
+                    if(RunUndo(Handle,true))owner.ConsumeFileUndo();
+                    else owner.Note("Windows 当前没有可撤销的文件操作。可在管理窗口单独撤销布局。");
                 });
                 return true;
             }
             bool delete=key==Key.Delete && (plain || modifiers==ModifierKeys.Shift);
-            if(!(ctrl && key==Key.C) && !(FileCommands && (delete || (plain && key==Key.F2) ||
-                (ctrl && (key==Key.X || key==Key.V)))))return false;
+            if(!delete && !(plain && key==Key.F2) && !(ctrl && (key==Key.X || key==Key.C || key==Key.V)))return false;
             if(repeat)return true;
             var keys=OrderedKeys();
             var paths=Paths(keys);
@@ -134,8 +139,10 @@ namespace Qige
             }
             else if(key==Key.V)
             {
-                string dest=keys.Length==1 && owner.Live[keys[0]].Kind==Kind.Folder?paths[0]:Catalog.Personal;
-                FileCommand(()=>{RunVerb(Handle,new[]{dest},"paste",false);owner.FileUndoPending=true;});
+                var selected=keys.Length==1?owner.Live[keys[0]]:null;
+                if(WindowsFiles.IsRecycleBin(selected))return true;
+                string dest=WindowsFiles.FolderPath(selected)??Catalog.Personal;
+                FileCommand(()=>{RunVerb(Handle,new[]{dest},"paste",false);owner.RecordFileAction();});
             }
             else if(paths.Length>0)FileCommand(()=>RunVerb(Handle,paths,key==Key.C?"copy":"cut",false),false);
             return true;
@@ -145,14 +152,14 @@ namespace Qige
         [DllImport("user32.dll")] static extern bool GetCursorPos(out Native.Point point);
         bool HandOffDrag()
         {
-            if(owner.Demo || outgoing!=null)return false;
+            if(!FileCommands || outgoing!=null)return false;
             bool alt=(Keyboard.Modifiers&ModifierKeys.Alt)!=0;
             if(!alt && (!desktop || !GetCursorPos(out var cursor) || WindowFromPoint(cursor)==Handle))return false;
             var keys=OrderedKeys();
             var paths=Paths(keys);
             if(paths.Length==0)return false;
             EndDrag();
-            outgoing=keys;
+            outgoing=keys;returnedToBoard=false;
             try
             {
                 FileCommand(()=>{
@@ -160,7 +167,9 @@ namespace Qige
                     var effects=DragDropEffects.Copy|DragDropEffects.Link;
                     if(desktop)effects|=DragDropEffects.Move;
                     var result=DragDrop.DoDragDrop(this,data,effects);
-                    if(desktop && (result&(DragDropEffects.Copy|DragDropEffects.Move))!=0)owner.FileUndoPending=true;
+                    if(returnedToBoard)return;
+                    if((result&(DragDropEffects.Copy|DragDropEffects.Move|DragDropEffects.Link))!=0)owner.RecordFileAction();
+                    else owner.ExpectShellAction(paths);
                 });
             }
             finally{outgoing=null;}

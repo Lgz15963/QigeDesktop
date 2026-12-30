@@ -277,6 +277,14 @@ namespace Qige
             };
             fill();
             var row=Ui.Row();row.HorizontalAlignment=HorizontalAlignment.Right;row.Margin=new Thickness(0,13,0,0);
+            row.Append(Ui.Btn("清理文件空位",()=>{
+                manager.RefreshFiles(false);
+                var gaps=manager.UnusedFileSlots();
+                if(gaps.Count==0){MessageBox.Show(w,"当前没有可安全清理的文件空位。","清理文件空位");return;}
+                if(MessageBox.Show(w,"清理当前布局中 "+gaps.Count+" 个已消失的普通文件空位？\n保留应用、快捷方式和已备份的位置。可撤销，不删除文件。",
+                    "清理文件空位",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
+                manager.RefreshFiles(false);manager.ClearFileSlots(gaps);
+            },null,"Flat"));
             row.Append(Ui.Btn("关闭",()=>w.Close(),null,"Flat"));
             row.Append(Ui.Btn("保存当前布局",()=>{w.Close();manager.SaveAs();},"\uE74E","Primary"));
             body.Children.Add(row);w.Content=new Border{Background=Brushes.White,Child=body};w.ShowDialog();
