@@ -1,0 +1,325 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows;
+using System.Windows.Threading;
+using Forms=System.Windows.Forms;
+
+namespace Qige
+{
+    internal sealed class Manager : IDisposable
+    {
+        internal State Data;
+        internal Storage Store;
+        internal Dictionary<string,Entry> Live;
+        internal MonitorArea Area;
+        internal bool Active=>host?.Attached==true;
+        internal bool Conflict,Demo,Exiting;
+        internal bool CanUndo=>undo.Count>0;
+        internal Dashboard Panel;
+        internal TaskbarMonitor Monitor;
+        readonly List<Layout> undo=new List<Layout>();
+        readonly List<FileSystemWatcher> watchers=new List<FileSystemWatcher>();
+        readonly DispatcherTimer poll=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(700)};
+        int dirty,ticks,failedSync;
+        bool busy;
+        DesktopHost host;
+        Board desktop;
+        Forms.NotifyIcon tray;
+        Forms.ToolStripMenuItem trayEnable;
+        EventWaitHandle showEvent,newEvent;
+        internal Manager(Storage store,MonitorArea area,IEnumerable<Entry> sample=null)
+        {
+            Store=store;Area=area;Demo=sample!=null;
+            Conflict=!Demo && Catalog.TencentRunning();
+            Data=Demo?null:store.Load();
+            Live=(sample??Catalog.Scan()).ToDictionary(e=>e.Key,Layout.Keys);
+            if(Data==null)
+            {
+                Data=new State{ Current=Layout.Create(Area.DipWidth,Area.DipHeight) };
+                if(!Demo)
+                {
+                    try
+                    {
+                        var original=ExplorerLayout.Capture(Area,Live.Values);
+                        if(original!=null && original.Recognized>0)
+                            Data.History.Add(new Snapshot{Name="Windows 桌面（首次导入）",CreatedUtc=DateTime.UtcNow,Layout=original.Layout});
+                    }
+                    catch(Exception e){Storage.Log(e);}
+                }
+                Data.Current.Organize(Live.Values,false);
+                if(!Demo)Store.Write(Data);
+            }
+            else
+            {
+                bool recovered=Store.Recovered;
+                if(Data.Current.Reconcile(Live.Values)>0 || recovered)Store.Write(Data);
+                if(recovered)MessageBox.Show("已从上一次的备份恢复布局，损坏的文件已单独保留。","栖格桌面");
+            }
+        }
+
+        internal void Start(bool startup,bool create,EventWaitHandle show,EventWaitHandle add)
+        {
+            showEvent=show;newEvent=add;
+            if(!Demo)
+            {
+                tray=new Forms.NotifyIcon {Icon=System.Drawing.Icon.ExtractAssociatedIcon(Integration.Exe),Text="栖格桌面",Visible=true};
+                tray.DoubleClick+=(s,e)=>Show();
+                var menu=new Forms.ContextMenuStrip();
+                menu.Items.Add("打开栖格桌面",null,(s,e)=>Show());
+                trayEnable=new Forms.ToolStripMenuItem("启用桌面",null,(s,e)=>Toggle());
+                menu.Items.Add(trayEnable);menu.Items.Add(new Forms.ToolStripSeparator());
+                menu.Items.Add("新建格子",null,(s,e)=>{if(!Active)Show();Create();});
+                menu.Items.Add("一键整理",null,(s,e)=>{if(!Active)Show();Organize();});
+                menu.Items.Add("保存布局",null,(s,e)=>SaveAs());
+                menu.Items.Add("布局记录",null,(s,e)=>History());
+                menu.Items.Add("设置中心",null,(s,e)=>Settings());
+                menu.Items.Add(new Forms.ToolStripSeparator());
+                menu.Items.Add("退出栖格桌面",null,(s,e)=>Quit());
+                tray.ContextMenuStrip=menu;
+                Monitor=new TaskbarMonitor();
+                Monitor.Configure(Data.Monitor);
+                foreach(string root in Catalog.Roots)
+                {
+                    try
+                    {
+                        var watcher=new FileSystemWatcher(root);
+                        watcher.NotifyFilter=NotifyFilters.FileName|NotifyFilters.DirectoryName|NotifyFilters.Attributes|NotifyFilters.LastWrite;
+                        watcher.Changed+=Changed;watcher.Created+=Changed;watcher.Deleted+=Changed;watcher.Renamed+=Changed;
+                        watcher.Error+=(s,e)=>Interlocked.Exchange(ref dirty,1);
+                        watcher.EnableRaisingEvents=true;watchers.Add(watcher);
+                    }
+                    catch(Exception ex){Storage.Log(ex);}
+                }
+                poll.Tick+=Tick;poll.Start();
+                if(Data.Enabled && !Conflict)Attach(false);
+            }
+            if(!startup || Demo)Show();
+            if(create)Create();
+        }
+
+        void Changed(object sender,FileSystemEventArgs args)=>Interlocked.Exchange(ref dirty,1);
+
+        void Tick(object sender,EventArgs args)
+        {
+            if(Exiting || busy)return;
+            busy=true;
+            try
+            {
+                if(showEvent.WaitOne(0))Show();
+                if(newEvent.WaitOne(0)){if(!Active)Show();Create();}
+                if(++ticks%4==0)
+                {
+                    var now=Catalog.TencentRunning();
+                    if(now!=Conflict)
+                    {
+                        Conflict=now;
+                        if(now && host!=null){Detach();Note("检测到腾讯桌面整理，已暂停");}
+                        Panel?.UpdateStatus();
+                    }
+                }
+                if(Interlocked.Exchange(ref dirty,0)==1 || ticks%90==0)RefreshFiles(false);
+                MonitorArea current;
+                try{current=Native.Main();}catch(InvalidOperationException){return;}
+                if(!Area.Equals(current))
+                {
+                    Area=current;Panel?.FitMonitor();Panel?.UpdateStatus();
+                }
+                if(!Data.Enabled || Conflict)return;
+                if(host==null) {if(ticks%4==0)Attach(false);return;}
+                try {host.Sync(Area);failedSync=0;}
+                catch(Exception ex)
+                {
+                    if(failedSync++==0)Storage.Log(ex);
+                    Detach();Note("正在等待桌面就绪");
+                }
+            }
+            finally {busy=false;}
+        }
+
+        internal void RefreshFiles(bool force)
+        {
+            if(Demo)return;
+            var next=Catalog.Scan().ToDictionary(e=>e.Key,Layout.Keys);
+            bool changed=next.Count!=Live.Count || next.Any(p=>!Live.TryGetValue(p.Key,out var old) || old.Label!=p.Value.Label || old.Kind!=p.Value.Kind);
+            if(force)Catalog.RefreshIcons();
+            if(!changed && !force)return;
+            Live=next;Catalog.Prune(next.Values);
+            int added=Data.Current.Reconcile(Live.Values);
+            if(added>0)Persist();
+            Paint();
+            if(force)Note("已刷新桌面");
+        }
+        void Paint()
+        {
+            desktop?.Draw();
+            Panel?.Preview.Draw();Panel?.UpdateStatus();
+        }
+        bool Persist()
+        {
+            if(Demo)return true;
+            try {Store.Write(Data);return true;}
+            catch(Exception ex)
+            {
+                Storage.Log(ex);
+                MessageBox.Show("未能保存布局。\n"+ex.Message,"栖格桌面",MessageBoxButton.OK,MessageBoxImage.Warning);
+                return false;
+            }
+        }
+        internal void Change(Action<Layout> update,string note=null)
+        {
+            var before=Data.Current.Copy();
+            try
+            {
+                update(Data.Current);
+                Data.Current.Validate();
+                if(!Persist()){Data.Current=before;Paint();return;}
+                undo.Add(before);if(undo.Count>32)undo.RemoveAt(0);
+                Paint();Note(note);
+            }
+            catch
+            {
+                Data.Current=before;Paint();throw;
+            }
+        }
+        void ResetView(){Panel?.Preview.ResetView();desktop?.ResetView();}
+        internal void Undo()
+        {
+            if(!CanUndo)return;
+            var before=Data.Current;
+            Data.Current=undo.Last();Data.Current.Reconcile(Live.Values);
+            if(!Persist()){Data.Current=before;return;}
+            undo.RemoveAt(undo.Count-1);ResetView();Paint();Note("已撤销上一步");
+        }
+        internal void Note(string text)
+        {
+            if(string.IsNullOrEmpty(text))return;
+            if(Panel?.IsVisible==true)Panel.ShowMessage(text);
+            else if(tray!=null)tray.ShowBalloonTip(1500,"栖格桌面",text,Forms.ToolTipIcon.Info);
+        }
+        internal void Organize()
+        {
+            RefreshFiles(false);ResetView();
+            Change(m=>m.Organize(Live.Values,Data.GroupApps),"已按类型整理，手动格子保持不变");
+        }
+        internal void Create(IEnumerable<string> keys=null,int? x=null,int? y=null)
+        {
+            string title=Ui.Prompt(Panel,"新建格子","新建格子","创建");
+            if(title==null)return;
+            var next=Data.Current.Copy();
+            var box=next.Add(title,4,3,x,y);
+            if(box==null)
+            {
+                MessageBox.Show("主屏没有可放下格子的连续空间。请缩小或解散部分格子。","栖格桌面");return;
+            }
+            if(keys!=null)next.Move(keys.Where(k=>Live.ContainsKey(k)),box.Id);
+            Change(m=>Data.Current=next,"已创建「"+title+"」");
+        }
+        internal void Rename(Box box)
+        {
+            string title=Ui.Prompt(Panel,"格子名称",box.Title,"完成");
+            if(title!=null && title!=box.Title)Change(m=>box.Title=title);
+        }
+        internal void Dissolve(Box box)
+        {
+            if(MessageBox.Show("解散「"+box.Title+"」并将其中的图标移到桌面左侧？\n文件将保留在原位置。","解散格子",
+                MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)==MessageBoxResult.OK)
+                Change(m=>m.Dissolve(box),"已解散格子");
+        }
+        internal void SaveAs()
+        {
+            string title=Ui.Prompt(Panel,"保存布局","桌面 "+DateTime.Now.ToString("MM-dd HH.mm"),"保存");
+            if(title==null)return;
+            RefreshFiles(false);
+            Data.SaveAs(title);
+            if(!Persist()){Data.History.RemoveAt(0);return;}
+            Panel?.UpdateStatus();Note("已保存「"+title+"」");
+        }
+        internal void Restore(Snapshot shot)
+        {
+            RefreshFiles(false);
+            int missing=shot.Layout.Slots.Count(s=>!Live.ContainsKey(s.Key));
+            int added=Live.Keys.Count(k=>shot.Layout.Find(k)==null);
+            ResetView();
+            Change(m=>Data.Restore(shot,Live.Values),"已还原，保留 "+missing+" 个空位，新增 "+added+" 项");
+        }
+        internal void Forget(Snapshot shot)
+        {
+            int index=Data.History.IndexOf(shot);
+            if(index<0)return;
+            Data.History.RemoveAt(index);if(!Persist())Data.History.Insert(index,shot);
+            Panel?.UpdateStatus();
+        }
+        internal void Settings()=>Dialogs.Settings(this);
+        internal void History()=>Dialogs.History(this);
+        internal void Show()
+        {
+            if(Panel==null)Panel=new Dashboard(this);
+            Panel.Present();
+        }
+        void Detach()
+        {
+            host?.Dispose();host=null;desktop=null;
+            if(trayEnable!=null)trayEnable.Text="启用桌面";
+            Panel?.UpdateStatus();
+        }
+        bool Attach(bool manual)
+        {
+            if(Demo || Conflict)return false;
+            try
+            {
+                Area=Native.Main();
+                if(host==null)host=new DesktopHost(()=>desktop=new Board(this));
+                host.Sync(Area);
+                failedSync=0;
+                if(trayEnable!=null)trayEnable.Text="暂停桌面";
+                Panel?.UpdateStatus();return true;
+            }
+            catch(Exception ex)
+            {
+                Detach();
+                if(failedSync++==0 || manual)Storage.Log(ex);
+                if(manual)MessageBox.Show("系统桌面已保留。\n"+ex.Message,"无法启用栖格桌面");
+                return false;
+            }
+        }
+
+        internal void Toggle()
+        {
+            if(Demo)return;
+            if(Active)
+            {
+                Data.Enabled=false;Detach();Persist();Show();Note("已恢复系统桌面");return;
+            }
+            Conflict=Catalog.TencentRunning();
+            if(Conflict)
+            {
+                MessageBox.Show("请先从系统托盘退出腾讯桌面整理。退出后再次点击「启用桌面」，即可避免两个程序同时管理图标。","栖格桌面");
+                return;
+            }
+            RefreshFiles(false);
+            if(Attach(true))
+            {
+                Data.Enabled=true;
+                if(!Persist()){Data.Enabled=false;Detach();return;}
+                Panel?.Hide();Note("已启用主屏桌面。双击托盘图标打开管理窗口。");
+            }
+        }
+        internal void Quit()
+        {
+            if(Exiting)return;
+            Dispose();Application.Current.Shutdown();
+        }
+        public void Dispose()
+        {
+            if(Exiting)return;
+            Exiting=true;poll.Stop();
+            Monitor?.Dispose();
+            foreach(var watcher in watchers)watcher.Dispose();
+            Detach();
+            if(tray!=null){tray.Visible=false;tray.ContextMenuStrip?.Dispose();tray.Icon?.Dispose();tray.Dispose();tray=null;}
+        }
+    }
+}

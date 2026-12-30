@@ -1,0 +1,99 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace Qige
+{
+    public sealed class Snapshot
+    {
+        public string Name { get; set; }
+        public DateTime CreatedUtc { get; set; }
+        public Layout Layout { get; set; }
+    }
+    public sealed class State
+    {
+        public int Version { get; set; } = 1;
+        public Layout Current { get; set; }
+        public List<Snapshot> History { get; set; } = new List<Snapshot>();
+        public bool GroupApps { get; set; }
+        public bool Enabled { get; set; }
+        public MonitorSettings Monitor { get; set; }=new MonitorSettings();
+        internal void Validate()
+        {
+            if (Version!=1 || Current==null || History==null) throw new InvalidDataException("未识别的布局版本");
+            Current.Validate();
+            if(Monitor==null)Monitor=new MonitorSettings();
+            Monitor.Validate();
+            foreach(var item in History)
+            {
+                if(item?.Layout==null || string.IsNullOrWhiteSpace(item.Name)) throw new InvalidDataException("布局记录无效");
+                item.Layout.Validate();
+            }
+        }
+        internal void SaveAs(string name)
+        {
+            History.Insert(0,new Snapshot {Name=name,CreatedUtc=DateTime.UtcNow,Layout=Current.Copy()});
+        }
+        internal int Restore(Snapshot item,IEnumerable<Entry> live)
+        {
+            var next=item.Layout.Copy();
+            int added=next.Reconcile(live);
+            next.Validate();
+            Current=next;
+            return added;
+        }
+    }
+    internal sealed class Storage
+    {
+        internal static readonly string Home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"QigeDesk");
+        internal readonly string FileName;
+        internal bool Recovered;
+        static JavaScriptSerializer Serializer() => new JavaScriptSerializer {MaxJsonLength=64*1024*1024};
+        public Storage(string directory) {FileName=Path.Combine(directory,"layouts.json");}
+        static State Read(string path)
+        {
+            var data=Serializer().Deserialize<State>(File.ReadAllText(path,Encoding.UTF8));
+            if(data==null)throw new InvalidDataException();
+            data.Validate();
+            return data;
+        }
+        public State Load()
+        {
+            if(!File.Exists(FileName) && !File.Exists(FileName+".bak")) return null;
+            try {return Read(FileName);}
+            catch(Exception)
+            {
+                try {var good=Read(FileName+".bak");Recovered=true;return good;}
+                catch(Exception ex){throw new InvalidDataException("无法读取桌面布局。原文件已保留，请检查\n"+FileName,ex);}
+            }
+        }
+        public void Write(State state)
+        {
+            state.Validate();
+            string json=Serializer().Serialize(state);
+            Directory.CreateDirectory(Path.GetDirectoryName(FileName));
+            string temp=FileName+".tmp";
+            using(var fs=new FileStream(temp,FileMode.Create,FileAccess.Write,FileShare.None))
+            {
+                var bytes=Encoding.UTF8.GetBytes(json);
+                fs.Write(bytes,0,bytes.Length);fs.Flush(true);
+            }
+            if (File.Exists(FileName))
+                File.Replace(temp,FileName,FileName+(Recovered?".damaged":".bak"),true);
+            else File.Move(temp,FileName);
+            Recovered=false;
+        }
+        public static void Log(Exception error)
+        {
+            try
+            {
+                Directory.CreateDirectory(Home);
+                File.AppendAllText(Path.Combine(Home,"errors.log"),DateTime.Now.ToString("s")+" "+error+"\r\n");
+            }
+            catch { }
+        }
+    }
+}

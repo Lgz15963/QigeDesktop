@@ -1,0 +1,105 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Qige
+{
+    [Flags]
+    internal enum Edge { Move=0, Left=1, Right=2, Top=4, Bottom=8 }
+
+    // Deltas refer to the original mouse-down position. Never accumulate rounding or write
+    // temporary positions to the model while a frame is being dragged.
+    internal static class BoxDrag
+    {
+        internal const double CellHeight=94,MinWidth=132,MinHeight=82,Gap=5;
+        const double Magnet=4;
+        static double Clamp(double n,double min,double max)=>Math.Max(min,Math.Min(max,n));
+
+        static void Axis(ref double begin,ref double end,double delta,bool leading,bool trailing,
+            double minimum,double maximum,IEnumerable<double> guides,double distance)
+        {
+            if(delta==0 || (!leading&&!trailing))return;
+            double shift=delta;
+            double lo=leading?-begin:minimum-(end-begin);
+            double hi=trailing?maximum-end:end-begin-minimum;
+            double nearest=distance;
+            if(distance>0)
+            {
+                foreach(double guide in guides)
+                {
+                    void Consider(double candidate)
+                    {
+                        double d=Math.Abs(candidate-delta);
+                        if(d>=nearest || candidate<lo || candidate>hi)return;
+                        nearest=d;shift=candidate;
+                    }
+                    if(leading)Consider(guide-begin);
+                    if(trailing)Consider(guide-end);
+                }
+            }
+            shift=Clamp(shift,lo,hi);
+            if(leading)begin+=shift;
+            if(trailing)end+=shift;
+        }
+
+        internal static Box Preview(Layout layout,Box start,Edge handle,double dx,double dy,bool snap)
+        {
+            var box=start.Copy();
+            if(start.Locked)return box;
+            var neighbors=layout.Boxes.Where(b=>b.Id!=start.Id).ToArray();
+            double l=start.X,r=start.Right,t=start.Y,bottom=start.Bottom;
+            bool move=handle==Edge.Move;
+            bool left=(handle&Edge.Left)!=0,right=(handle&Edge.Right)!=0;
+            bool top=(handle&Edge.Top)!=0,down=(handle&Edge.Bottom)!=0;
+            var xs=neighbors.SelectMany(b=>new[]{b.X,b.Right}).Concat(new[]{0.0,layout.Columns});
+            var ys=neighbors.SelectMany(b=>new[]{b.Y,b.Bottom}).Concat(new[]{0.0,layout.Rows});
+            double cw=layout.CellWidth;
+            Axis(ref l,ref r,dx/cw,move||left,move||right,MinWidth/cw,layout.Columns,xs,snap?Magnet/cw:0);
+            Axis(ref t,ref bottom,dy/CellHeight,move||top,move||down,MinHeight/CellHeight,layout.Rows,ys,snap?Magnet/CellHeight:0);
+
+            if(!move)
+            {
+                // Stop the moving edge at a neighbor, leaving the opposite edge anchored.
+                foreach(var other in neighbors)
+                {
+                    if(l>=other.Right-Box.Eps || r<=other.X+Box.Eps || t>=other.Bottom-Box.Eps || bottom<=other.Y+Box.Eps)continue;
+                    if(left && start.X>=other.Right-Box.Eps)l=other.Right;
+                    else if(right && start.Right<=other.X+Box.Eps)r=other.X;
+                    else if(top && start.Y>=other.Bottom-Box.Eps)t=other.Bottom;
+                    else if(down && start.Bottom<=other.Y+Box.Eps)bottom=other.Y;
+                }
+            }
+            box.X=l;box.Y=t;
+            if(!move){box.W=r-l;box.H=bottom-t;}
+            return box;
+        }
+
+        // Allow dragging across a neighbor. On release prefer the nearest clear edge
+        // instead of losing the whole movement or allowing one group to cover another.
+        internal static Box Finish(Layout layout,Box original,Box candidate,Edge handle)
+        {
+            if(original.Locked)return original;
+            if(layout.Fits(candidate))return candidate;
+            if(handle!=Edge.Move)return original;
+            var xs=new HashSet<double>{0,layout.Columns-original.W,original.X,candidate.X};
+            var ys=new HashSet<double>{0,layout.Rows-original.H,original.Y,candidate.Y};
+            foreach(var b in layout.Boxes.Where(b=>b.Id!=original.Id))
+            {
+                xs.Add(b.X-original.W);xs.Add(b.Right);
+                ys.Add(b.Y-original.H);ys.Add(b.Bottom);
+            }
+            var result=original.Copy();
+            double best=double.PositiveInfinity;
+            foreach(double x in xs)foreach(double y in ys)
+            {
+                double dx=(x-candidate.X)*layout.CellWidth,dy=(y-candidate.Y)*CellHeight;
+                double d=dx*dx+dy*dy;
+                if(d>=best)continue;
+                var probe=original.Copy();probe.X=x;probe.Y=y;
+                if(!layout.Fits(probe))continue;
+                result=probe;best=d;
+            }
+            return result;
+        }
+    }
+}

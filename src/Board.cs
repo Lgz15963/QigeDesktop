@@ -1,0 +1,563 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+
+namespace Qige
+{
+    // Both the preview and the shell child render this surface. Positions are in grid units.
+    internal sealed class Board : Grid
+    {
+        double CW=>Model.CellWidth;
+        const double CH=BoxDrag.CellHeight;
+        const string DragFormat="QigeDesktop.Items.v1";
+        static readonly string[] Tints={"#0C192B","#133C72","#075647","#54347F","#803532"};
+        static readonly string[] TintNames={"墨灰","海蓝","松绿","藤紫","陶红"};
+        static readonly Brush Highlight=Ui.B("#535498FF"), Hover=Ui.B("#2AFFFFFF");
+        readonly Manager owner;
+        readonly Canvas canvas=new Canvas {Background=Brushes.Transparent,ClipToBounds=true};
+        readonly Viewbox view;
+        readonly StackPanel pager=Ui.Row();
+        readonly Dictionary<string,Border> tiles=new Dictionary<string,Border>(Layout.Keys);
+        readonly Dictionary<string,double> scroll=new Dictionary<string,double>();
+        readonly Dictionary<string,Func<Point,int?>> targets=new Dictionary<string,Func<Point,int?>>();
+        readonly HashSet<string> selection=new HashSet<string>(Layout.Keys);
+        Layout Model=>owner.Data.Current;
+        int page;
+        string pressed;
+        Point down;
+        Border rubber,dragHint;
+        HashSet<string> initial;
+        internal Board(Manager owner)
+        {
+            this.owner=owner;
+            System.Windows.Documents.TextElement.SetFontFamily(this,Ui.Font);
+            Background=Ui.B("#01000000");Focusable=true;ClipToBounds=true;
+            view=new Viewbox{Child=canvas,Stretch=Stretch.Uniform,HorizontalAlignment=HorizontalAlignment.Left,
+                VerticalAlignment=VerticalAlignment.Top};
+            Children.Add(view);
+            var bg=new Border{Background=Ui.B("#BC111F36"),CornerRadius=new CornerRadius(16),Child=pager,
+                HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Bottom,
+                Padding=new Thickness(4,1,4,1),Margin=new Thickness(6),Visibility=Visibility.Collapsed};
+            Children.Add(bg);
+            MouseRightButtonUp+=(s,e)=>{e.Handled=true;BackgroundMenu(e.GetPosition(canvas));};
+            MouseLeftButtonDown+=BeginSelection;
+            PreviewMouseMove+=Motion;
+            PreviewMouseLeftButtonUp+=Finish;
+            LostMouseCapture+=(s,e)=>{if(!IsMouseCaptured){ClearRubber();EndDrag();}};
+            MouseWheel+=(s,e)=>{if(Model.PageCount>1){Page(e.Delta<0?1:-1);e.Handled=true;}};
+            KeyDown+=Keys;
+            AllowDrop=true;
+            DragOver+=(s,e)=>CheckDrop(e);
+            Drop+=(s,e)=>CommitDrop(e,null,null);
+            Draw();
+        }
+
+        void Keys(object sender,KeyEventArgs e)
+        {
+            bool ctrl=(Keyboard.Modifiers&ModifierKeys.Control)!=0;
+            if(ctrl && e.Key==Key.A){selection.UnionWith(tiles.Keys);PaintSelection();}
+            else if(ctrl && e.Key==Key.Z)owner.Undo();
+            else if(ctrl && e.Key==Key.S)owner.SaveAs();
+            else if(ctrl && e.Key==Key.C)Copy();
+            else if(e.Key==Key.Escape){ cancelTransform?.Invoke();EndDrag();ClearRubber();selection.Clear();PaintSelection(); }
+            else if(e.Key==Key.F5)owner.RefreshFiles(true);
+            else if(e.Key==Key.Enter && selection.Count==1 && owner.Live.TryGetValue(selection.First(),out var item))Catalog.Open(item);
+            else if(e.Key==Key.PageDown)Page(1);
+            else if(e.Key==Key.PageUp)Page(-1);
+            else return;
+            e.Handled=true;
+        }
+
+        void Page(int delta)
+        {
+            page=(page+Model.PageCount+delta)%Model.PageCount;
+            selection.Clear();Draw();
+        }
+        internal void ResetView(){page=0;scroll.Clear();selection.Clear();}
+        internal void Draw()
+        {
+            cancelTransform?.Invoke();ClearRubber();EndDrag();targets.Clear();
+            var m=Model;
+            page=Math.Max(0,Math.Min(page,m.PageCount-1));
+            canvas.Children.Clear();tiles.Clear();
+            canvas.Width=m.Columns*CW;canvas.Height=m.Rows*CH;
+            if(m.PageCount>1)canvas.Height+=38;
+            foreach(var slot in m.Slots)
+                if(slot.BoxId=="" && slot.Index/m.Capacity==page && owner.Live.TryGetValue(slot.Key,out var entry))
+                    Put(canvas,Tile(entry,CW-4,CH-4,43,false),m.Column(slot.Index)*CW+2,m.Row(slot.Index)*CH+2);
+            foreach(var box in m.Boxes)DrawBox(box);
+            selection.IntersectWith(tiles.Keys);
+            PaintSelection();
+            pager.Children.Clear();
+            ((FrameworkElement)pager.Parent).Visibility=m.PageCount>1?Visibility.Visible:Visibility.Collapsed;
+            if(m.PageCount>1)
+            {
+                pager.Append(Ui.Btn("",()=>Page(-1),"\uE76B","Glass","上一页"),0);
+                pager.Append(Ui.Text((page+1)+" / "+m.PageCount,12,"White"),3);
+                pager.Append(Ui.Btn("",()=>Page(1),"\uE76C","Glass","下一页"),3);
+            }
+        }
+        static void Put(Canvas parent,FrameworkElement el,double x,double y)
+        {
+            Canvas.SetLeft(el,x);Canvas.SetTop(el,y);parent.Children.Add(el);
+        }
+        void PaintSelection()
+        {
+            foreach(var p in tiles)
+            {
+                bool selected=selection.Contains(p.Key);
+                p.Value.Background=selected?Highlight:(p.Value.IsMouseOver?Hover:Brushes.Transparent);
+                p.Value.BorderBrush=selected?Ui.B("#A6C3DAFF"):Brushes.Transparent;
+            }
+        }
+
+        Border Tile(Entry entry,double w,double h,double size,bool list)
+        {
+            var tile=new Border{Width=w,Height=h,CornerRadius=new CornerRadius(5),BorderThickness=new Thickness(1),
+                Background=Brushes.Transparent,ToolTip=entry.Label+"\n"+entry.Path,ClipToBounds=true};
+            var body=new StackPanel{Orientation=list?Orientation.Horizontal:Orientation.Vertical,
+                Margin=list?new Thickness(6,0,6,0):new Thickness(1,6,1,0),VerticalAlignment=list?VerticalAlignment.Center:VerticalAlignment.Top};
+            var icon=Catalog.Icon(entry);
+            if(icon!=null)
+            {
+                var img=new Image{Source=icon,Width=size,Height=size,Stretch=Stretch.Uniform};
+                RenderOptions.SetBitmapScalingMode(img,BitmapScalingMode.HighQuality);body.Children.Add(img);
+            }
+            else body.Children.Add(Ui.Glyph(entry.Kind==Kind.Folder?"\uE8B7":"\uE7C3",size,"White"));
+            var name=Ui.Text(entry.Label,11.2,"White");name.Effect=Ui.Shadow(2.6,1,.96);
+            name.TextWrapping=list?TextWrapping.NoWrap:TextWrapping.Wrap;
+            name.TextAlignment=list?TextAlignment.Left:TextAlignment.Center;
+            name.Margin=list?new Thickness(10,0,0,0):new Thickness(0,4,0,0);
+            name.MaxWidth=list?w-size-26:w-5;name.MaxHeight=list?18:31;name.LineHeight=15;
+            tile.SizeChanged+=(s,e)=>name.MaxWidth=Math.Max(1,e.NewSize.Width-(list?size+26:5));
+            body.Children.Add(name);tile.Child=body;tiles[entry.Key]=tile;
+            tile.MouseEnter+=(s,e)=>{if(!selection.Contains(entry.Key))tile.Background=Hover;};
+            tile.MouseLeave+=(s,e)=>{if(!selection.Contains(entry.Key))tile.Background=Brushes.Transparent;};
+            tile.MouseLeftButtonDown+=(s,e)=>{
+                e.Handled=true;Focus();
+                if(e.ClickCount==2){ pressed=null;Catalog.Open(entry);return; }
+                if((Keyboard.Modifiers&ModifierKeys.Control)!=0 && selection.Remove(entry.Key)){PaintSelection();return;}
+                if(!selection.Contains(entry.Key) && (Keyboard.Modifiers&(ModifierKeys.Control|ModifierKeys.Shift))==0)selection.Clear();
+                selection.Add(entry.Key);PaintSelection();pressed=entry.Key;down=e.GetPosition(this);
+                CaptureMouse();
+            };
+            tile.MouseRightButtonUp+=(s,e)=>{
+                e.Handled=true;
+                if(!selection.Contains(entry.Key)){ selection.Clear();selection.Add(entry.Key);PaintSelection(); }
+                ItemMenu(entry);
+            };
+            return tile;
+        }
+
+        void BeginSelection(object s,MouseButtonEventArgs e)
+        {
+            Focus();pressed=null;
+            if((Keyboard.Modifiers&ModifierKeys.Control)==0)selection.Clear();
+            PaintSelection();down=e.GetPosition(canvas);initial=new HashSet<string>(selection,Layout.Keys);
+            rubber=new Border{BorderThickness=new Thickness(1),BorderBrush=Ui.B("#A7D7FF"),Background=Ui.B("#363E8AFF"),IsHitTestVisible=false};
+            Put(canvas,rubber,down.X,down.Y);CaptureMouse();e.Handled=true;
+        }
+        void ClearRubber()
+        {
+            if(rubber==null)return;
+            canvas.Children.Remove(rubber);rubber=null;
+            if(IsMouseCaptured)ReleaseMouseCapture();
+        }
+        void Finish(object s,MouseButtonEventArgs e)
+        {
+            if(dragHint!=null)
+            {
+                var point=e.GetPosition(canvas);
+                EndDrag();e.Handled=true;
+                MoveAt(selection.ToArray(),point);return;
+            }
+            if(pressed!=null && Keyboard.Modifiers==ModifierKeys.None)
+            { selection.Clear();selection.Add(pressed);PaintSelection(); }
+            ClearRubber();EndDrag();
+        }
+        void EndDrag()
+        {
+            if(pressed==null && dragHint==null)return;
+            if(dragHint!=null)canvas.Children.Remove(dragHint);
+            pressed=null;dragHint=null;
+            if(IsMouseCaptured)ReleaseMouseCapture();
+        }
+        Box BoxAt(Point p)=>Model.Boxes.FirstOrDefault(b=>b.Contains(p.X/CW,p.Y/CH) &&
+            (!b.Collapsed || p.Y-b.Y*CH<39));
+        internal void MoveAt(string[] keys,Point p)
+        {
+            if(p.X<0 || p.Y<0 || p.X>=canvas.Width || p.Y>=Model.Rows*CH || keys.Length==0)return;
+            var box=BoxAt(p);
+            int? to=null;
+            if(box!=null && targets.TryGetValue(box.Id,out var locate))to=locate(p);
+            Relocate(keys,box,to,p);
+        }
+        void Motion(object sender,MouseEventArgs e)
+        {
+            if(e.LeftButton!=MouseButtonState.Pressed){ClearRubber();EndDrag();return;}
+            if(rubber!=null)
+            {
+                var area=new Rect(down,e.GetPosition(canvas));
+                Canvas.SetLeft(rubber,area.Left);Canvas.SetTop(rubber,area.Top);rubber.Width=area.Width;rubber.Height=area.Height;
+                selection.Clear();selection.UnionWith(initial);
+                foreach(var kv in tiles)
+                {
+                    if(Model.Find(kv.Key)?.BoxId!="")continue;
+                    var pos=kv.Value.TranslatePoint(new Point(),canvas);
+                    if(area.IntersectsWith(new Rect(pos,kv.Value.RenderSize)))selection.Add(kv.Key);
+                }
+                PaintSelection();return;
+            }
+            if(pressed==null || (dragHint==null && (e.GetPosition(this)-down).Length<5))return;
+            // Internal drags must also work in a child HwndSource without an OLE drop target.
+            // Alt-drag delegates file copying to Windows for use by other applications.
+            if(dragHint==null && (Keyboard.Modifiers&ModifierKeys.Alt)!=0 && !owner.Demo)
+            {
+                EndDrag();
+                var data=new DataObject();
+                data.SetData(DragFormat,string.Join("\n",selection));
+                var paths=SelectedFiles();if(paths.Count>0)data.SetFileDropList(paths);
+                DragDrop.DoDragDrop(this,data,DragDropEffects.Copy|DragDropEffects.Link);return;
+            }
+            if(dragHint==null)
+            {
+                dragHint=new Border{CornerRadius=new CornerRadius(8),BorderBrush=Ui.B("#85EDFF"),BorderThickness=new Thickness(2),
+                    Background=Ui.B("#384B97FF"),IsHitTestVisible=false};
+                canvas.Children.Add(dragHint);
+            }
+            var point=e.GetPosition(canvas);
+            var box=BoxAt(point);
+            Canvas.SetLeft(dragHint,(box?.X??(int)(point.X/CW))*CW+5);
+            Canvas.SetTop(dragHint,(box?.Y??(int)(point.Y/CH))*CH+5);
+            dragHint.Width=(box?.W??1)*CW-10;
+            dragHint.Height=box?.Collapsed==true?42:(box?.H??1)*CH-10;
+        }
+
+        StringCollection SelectedFiles()
+        {
+            var paths=new StringCollection();
+            foreach(var key in selection)
+                if(owner.Live.TryGetValue(key,out var dest) && dest.Kind!=Kind.System) paths.Add(dest.Path);
+            return paths;
+        }
+        void Copy(){var paths=SelectedFiles();if(paths.Count>0)Clipboard.SetFileDropList(paths);}
+        string[] Dragged(IDataObject data)
+        {
+            if(data.GetDataPresent(DragFormat,false) && data.GetData(DragFormat,false) is string ids)
+                return ids.Split('\n').Where(k=>owner.Live.ContainsKey(k)).ToArray();
+            if(data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] paths)
+            {
+                var keys=new HashSet<string>(paths,Layout.Keys);
+                return owner.Live.Values.Where(i=>keys.Contains(i.Path)).Select(i=>i.Key).ToArray();
+            }
+            return Array.Empty<string>();
+        }
+        void CheckDrop(DragEventArgs e)
+        {
+            e.Effects=Dragged(e.Data).Length==0?DragDropEffects.None:
+                ((e.AllowedEffects&DragDropEffects.Link)!=0?DragDropEffects.Link:e.AllowedEffects&DragDropEffects.Copy);
+            e.Handled=true;
+        }
+        void CommitDrop(DragEventArgs e,Box box,int? to)
+        {
+            CheckDrop(e);
+            if(e.Effects==DragDropEffects.None)return;
+            var keys=Dragged(e.Data);
+            Relocate(keys,box,to,e.GetPosition(canvas));
+        }
+        void Relocate(string[] keys,Box box,int? to,Point p)
+        {
+            if(box==null)
+            {
+                int col=Math.Max(0,Math.Min(Model.Columns-1,(int)(p.X/CW)));
+                int row=Math.Max(0,Math.Min(Model.Rows-1,(int)(p.Y/CH)));
+                to=Model.At(col,row,page);
+            }
+            if(box!=null && to.HasValue)
+            {
+                bool occupied=Model.Slots.Any(s=>s.BoxId==box.Id && s.Index==to.Value);
+                // Dropping on an existing item from a different group appends instead of ejecting it.
+                if(occupied && keys.Any(k=>Model.Find(k)?.BoxId!=box.Id))to=null;
+            }
+            if(box!=null)scroll.Remove(box.Id);
+            owner.Change(m=>m.Move(keys,box?.Id??"",to));
+        }
+
+        internal CommandItem[] BackgroundCommands(Point p)
+        {
+            int x=Math.Max(1,(int)(p.X/CW)),y=Math.Max(0,(int)(p.Y/CH));
+            return new[]{
+                new CommandItem("新建格子",()=>owner.Create(null,x,y),"\uE710"),null,
+                new CommandItem("一键桌面整理",owner.Organize,"\uECA5"),
+                new CommandItem("备份布局",owner.SaveAs,"\uE74E"),
+                new CommandItem("还原布局",owner.History,"\uE81C"),null,
+                new CommandItem("设置中心",owner.Settings,"\uE713"),
+                new CommandItem("退出桌面整理",owner.Quit,"\uE7E8")};
+        }
+        internal void BackgroundMenu(Point p)
+            =>ShellMenus.Show(this,Array.Empty<string>(),BackgroundCommands(p));
+        void ItemMenu(Entry entry)
+        {
+            var keys=selection.Where(k=>owner.Live.ContainsKey(k)).ToArray();
+            if(keys.Length==0)return;
+            var paths=keys.Select(k=>owner.Live[k].Path).ToArray();
+            var items=new List<CommandItem>{
+                new CommandItem("用所选 "+keys.Length+" 项新建格子",()=>owner.Create(keys),"\uE710")};
+            if(Model.Boxes.Count>0)items.Add(new CommandItem("移入格子",null,"\uE8B7",
+                Model.Boxes.Select(box=>new CommandItem(box.Title,()=>owner.Change(m=>m.Move(keys,box.Id),"已移入 "+box.Title))).ToArray()));
+            if(keys.Any(k=>Model.Find(k)?.BoxId!=""))items.Add(new CommandItem("移出到桌面",()=>owner.Change(m=>m.Move(keys,"")),"\uE7F4"));
+            if(entry.Kind!=Kind.System)items.Add(new CommandItem("打开所在位置",()=>Catalog.Locate(entry),"\uE838"));
+            if(owner.Demo)
+            {
+                Ui.Popup(Ui.Item("用所选项新建格子",()=>owner.Create(keys)),
+                    Ui.Item("移出到桌面",()=>owner.Change(m=>m.Move(keys,""))));
+                return;
+            }
+            ShellMenus.Show(this,paths,items.ToArray());
+        }
+
+        static Brush BoxBrush(Box box)
+        {
+            var c=(Color)ColorConverter.ConvertFromString(Tints[box.Tint]);
+            c.A=(byte)(255*box.Opacity/100);
+            return new SolidColorBrush(c);
+        }
+        internal sealed class BoxFrame : Border
+        {
+            readonly Manager manager;
+            internal readonly Box Original;
+            internal Action<Box> Display;
+            internal Box Pending { get; private set; }
+            static readonly Brush Valid=Ui.B("#B2FFFFFF"),Conflict=Ui.B("#EFFFBB89");
+            internal BoxFrame(Manager manager,Box box){this.manager=manager;Original=box;}
+            internal Box Preview(Edge edge,Vector delta,bool snap)
+            {
+                var layout=manager.Data.Current;
+                Pending=BoxDrag.Preview(layout,Original,edge,delta.X,delta.Y,snap);
+                Panel.SetZIndex(this,100);
+                BorderBrush=layout.Fits(Pending)?Valid:Conflict;
+                Display(Pending);return Pending;
+            }
+            internal void Cancel()
+            {
+                Pending=null;Panel.SetZIndex(this,0);BorderBrush=Brushes.Transparent;Display(Original);
+            }
+            internal void Commit(Edge edge,Box next)
+            {
+                if(next==null || !manager.Data.Current.Boxes.Contains(Original))return;
+                var dest=BoxDrag.Finish(manager.Data.Current,Original,next,edge);
+                if(Math.Abs(dest.X-Original.X)+Math.Abs(dest.Y-Original.Y)+Math.Abs(dest.W-Original.W)+Math.Abs(dest.H-Original.H)<Box.Eps)return;
+                manager.Change(m=>m.Reshape(Original,dest.X,dest.Y,dest.W,dest.H));
+            }
+        }
+        void DrawBox(Box box)
+        {
+            const double header=34;
+            var frame=new BoxFrame(owner,box){Background=BoxBrush(box),BorderBrush=Brushes.Transparent,
+                BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(3),ClipToBounds=true};
+            var inner=new Grid();frame.Child=inner;
+            var bar=new Grid{Height=header,VerticalAlignment=VerticalAlignment.Top,Background=Brushes.Transparent};
+            var title=Ui.Text(box.Title,11.6,"White");
+            title.TextAlignment=TextAlignment.Center;title.Margin=new Thickness(8,0,8,0);title.Effect=Ui.Shadow(2.4,1,.95);
+            title.ToolTip=box.Title+"  ·  "+Model.Slots.Count(i=>i.BoxId==box.Id && owner.Live.ContainsKey(i.Key))+" 项";
+            bar.Children.Add(title);
+            var left=Ui.Row();left.HorizontalAlignment=HorizontalAlignment.Left;left.Margin=new Thickness(4,0,0,0);
+            left.Append(Ui.Btn("",()=>owner.Change(m=>box.Locked=!box.Locked),box.Locked?"\uE72E":"\uE785","Glass",box.Locked?"解锁位置":"锁定位置"));
+            var right=Ui.Row();right.HorizontalAlignment=HorizontalAlignment.Right;right.Margin=new Thickness(0,0,4,0);
+            var style=Ui.Btn("",()=>owner.Change(m=>box.List=!box.List),box.List?"\uE8A9":"\uE8FD","Glass",box.List?"图标视图":"列表视图");
+            right.Append(style);
+            right.Append(Ui.Btn("",()=>owner.Change(m=>box.Collapsed=!box.Collapsed),box.Collapsed?"\uE70D":"\uE70E","Glass",box.Collapsed?"展开":"折叠"),1);
+            right.Append(Ui.Btn("",()=>BoxMenu(box),"\uE712","Glass","格子菜单"),1);
+            bar.Children.Add(left);bar.Children.Add(right);
+            void Tools(bool hover)
+            {
+                style.Visibility=frame.Width>=196?Visibility.Visible:Visibility.Collapsed;
+                left.Visibility=hover || box.Locked?Visibility.Visible:Visibility.Hidden;
+                right.Visibility=hover?Visibility.Visible:Visibility.Hidden;
+                // Keep the title centered as controls appear, except in very narrow boxes.
+                double side=frame.Width>=196?72:52;
+                title.Margin=hover?new Thickness(frame.Width>=235?side:28,0,side,0):new Thickness(box.Locked?28:8,0,box.Locked?28:8,0);
+            }
+            frame.MouseEnter+=(s,e)=>Tools(true);
+            frame.MouseLeave+=(s,e)=>Tools(false);
+            frame.MouseRightButtonUp+=(s,e)=>{e.Handled=true;BoxMenu(box);};
+            frame.MouseLeftButtonDown+=(s,e)=>{selection.Clear();PaintSelection();Focus();e.Handled=true;};
+            frame.Drop+=(s,e)=>CommitDrop(e,box,null);
+            inner.Children.Add(bar);
+
+            Action<double,double> reflow=null;
+            if(!box.Collapsed)
+            {
+                var content=new Canvas{Background=Brushes.Transparent};
+                var scroller=new ScrollViewer{Margin=new Thickness(4,header,4,5),Content=content,
+                    HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,CanContentScroll=false};
+                int across=1,count=0;
+                double tw=1,th=box.List?27:box.Size==36?86:box.Size+46;
+                var icons=new List<Tuple<int,Border>>();
+                foreach(var slot in Model.Slots.Where(sl=>sl.BoxId==box.Id))
+                {
+                    count=Math.Max(count,slot.Index+1);
+                    if(!owner.Live.TryGetValue(slot.Key,out var item))continue;
+                    var tile=Tile(item,80,th-1,box.List?17:box.Size==36?41:box.Size,box.List);
+                    icons.Add(Tuple.Create(slot.Index,tile));content.Children.Add(tile);
+                }
+                var hint=Ui.Text("拖入桌面图标",11.5,"#EFFFFFFF");
+                if(count==0)
+                {
+                    hint.Effect=Ui.Shadow(3);hint.TextAlignment=TextAlignment.Center;
+                    hint.IsHitTestVisible=false;content.Children.Add(hint);
+                }
+                // Reposition the existing visuals on every size change. No disk I/O or icon reload in a drag.
+                reflow=(width,height)=>{
+                    double available=width-10;
+                    double pitch=box.Size==36?CW:box.Size==46?92:65;
+                    across=box.List?1:Math.Max(1,(int)Math.Floor((width+BoxDrag.Gap)/pitch+.20));
+                    tw=available/across;
+                    foreach(var icon in icons)
+                    {
+                        var tile=icon.Item2;tile.Width=tw-1;
+                        Canvas.SetLeft(tile,icon.Item1%across*tw);Canvas.SetTop(tile,icon.Item1/across*th);
+                    }
+                    content.Width=available;
+                    content.Height=Math.Max(height-header-9,Math.Ceiling((double)count/across)*th);
+                    if(count==0){hint.Width=available;Canvas.SetTop(hint,Math.Max(0,content.Height/2-10));}
+                };
+                int Index(Point p)=>(int)(p.Y/th)*across+Math.Max(0,Math.Min(across-1,(int)(p.X/tw)));
+                targets[box.Id]=pt=>{
+                    var local=canvas.TranslatePoint(pt,content);
+                    if(pt.Y-box.Y*CH<header+4 || local.Y<0 || local.X<0)return null;
+                    return Index(local);
+                };
+                content.Drop+=(s,e)=>CommitDrop(e,box,Index(e.GetPosition(content)));
+                inner.Children.Add(scroller);
+                if(scroll.TryGetValue(box.Id,out var offset))scroller.ScrollToVerticalOffset(offset);
+                scroller.PreviewMouseWheel+=(s,e)=>{
+                    scroller.ScrollToVerticalOffset(scroller.VerticalOffset+(e.Delta>0?-th:th));e.Handled=true;};
+                var marker=new Border{Width=3,CornerRadius=new CornerRadius(2),Background=Ui.B("#AFFFFFFF"),
+                    HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,Visibility=Visibility.Collapsed,IsHitTestVisible=false};
+                scroller.ScrollChanged+=(s,e)=>{
+                    scroll[box.Id]=scroller.VerticalOffset;
+                    marker.Visibility=scroller.ScrollableHeight>2?Visibility.Visible:Visibility.Collapsed;
+                    if(scroller.ScrollableHeight<=2)return;
+                    marker.Height=Math.Max(14,scroller.ViewportHeight*scroller.ViewportHeight/scroller.ExtentHeight);
+                    marker.Margin=new Thickness(0,header+(scroller.ViewportHeight-marker.Height)*scroller.VerticalOffset/scroller.ScrollableHeight,2,0);
+                };
+                inner.Children.Add(marker);
+            }
+
+            void Display(Box b)
+            {
+                double width=b.W*CW-BoxDrag.Gap,height=b.Collapsed?header+2:b.H*CH-BoxDrag.Gap;
+                Canvas.SetLeft(frame,b.X*CW+BoxDrag.Gap/2);Canvas.SetTop(frame,b.Y*CH+BoxDrag.Gap/2);
+                if(frame.Width!=width || frame.Height!=height)
+                {
+                    frame.Width=width;frame.Height=height;reflow?.Invoke(width,height);Tools(frame.IsMouseOver);
+                }
+            }
+            canvas.Children.Add(frame);frame.Display=Display;Display(box);
+            AttachTransform(bar,frame,Edge.Move);
+            if(box.Locked)return;
+
+            void Grip(Edge side,HorizontalAlignment horizontal,VerticalAlignment vertical,Cursor cursor)
+            {
+                bool corner=horizontal!=HorizontalAlignment.Stretch && vertical!=VerticalAlignment.Stretch;
+                var handle=new Border{Background=Brushes.Transparent,HorizontalAlignment=horizontal,VerticalAlignment=vertical,
+                    Width=horizontal==HorizontalAlignment.Stretch?double.NaN:corner?10:4.5,
+                    Height=vertical==VerticalAlignment.Stretch?double.NaN:corner?10:4.5,Cursor=cursor,Tag=side};
+                inner.Children.Add(handle);
+                AttachTransform(handle,frame,side);
+            }
+            const HorizontalAlignment L=HorizontalAlignment.Left,R=HorizontalAlignment.Right;
+            const VerticalAlignment T=VerticalAlignment.Top,B=VerticalAlignment.Bottom;
+            Grip(Edge.Left,L,VerticalAlignment.Stretch,Cursors.SizeWE);
+            Grip(Edge.Right,R,VerticalAlignment.Stretch,Cursors.SizeWE);
+            if(box.Collapsed)return;
+            Grip(Edge.Top,HorizontalAlignment.Stretch,T,Cursors.SizeNS);
+            Grip(Edge.Bottom,HorizontalAlignment.Stretch,B,Cursors.SizeNS);
+            Grip(Edge.Left|Edge.Top,L,T,Cursors.SizeNWSE);
+            Grip(Edge.Right|Edge.Top,R,T,Cursors.SizeNESW);
+            Grip(Edge.Left|Edge.Bottom,L,B,Cursors.SizeNESW);
+            Grip(Edge.Right|Edge.Bottom,R,B,Cursors.SizeNWSE);
+        }
+
+        Action cancelTransform;
+        void AttachTransform(FrameworkElement handle,BoxFrame frame,Edge edge)
+        {
+            Point start=new Point();var box=frame.Original;
+            var guides=new List<Border>();
+            void ClearGuides()
+            {
+                foreach(var guide in guides)canvas.Children.Remove(guide);
+                guides.Clear();
+            }
+            void ShowGuides(Box b)
+            {
+                ClearGuides();
+                var others=Model.Boxes.Where(o=>o!=box).ToList();
+                void Line(bool vertical,double value)
+                {
+                    var line=new Border{Width=vertical?1:canvas.Width,Height=vertical?canvas.Height:1,
+                        Background=Ui.B("#CD7EDCFF"),IsHitTestVisible=false};
+                    Panel.SetZIndex(line,101);guides.Add(line);
+                    Put(canvas,line,vertical?value*CW:0,vertical?0:value*CH);
+                }
+                foreach(var v in new[]{b.X,b.Right})
+                    if(others.Any(o=>Math.Abs(o.X-v)<Box.Eps || Math.Abs(o.Right-v)<Box.Eps))Line(true,v);
+                foreach(var v in new[]{b.Y,b.Bottom})
+                    if(others.Any(o=>Math.Abs(o.Y-v)<Box.Eps || Math.Abs(o.Bottom-v)<Box.Eps))Line(false,v);
+            }
+            void Reset()
+            {
+                ClearGuides();cancelTransform=null;frame.Cancel();
+            }
+            if(edge==Edge.Move)handle.Cursor=box.Locked?Cursors.Arrow:Cursors.SizeAll;
+            handle.MouseLeftButtonDown+=(s,e)=>{
+                e.Handled=true;
+                if(edge==Edge.Move && e.ClickCount==2){owner.Rename(box);return;}
+                if(box.Locked)return;
+                Focus();start=e.GetPosition(canvas);
+                if(handle.CaptureMouse())cancelTransform=()=>handle.ReleaseMouseCapture();
+            };
+            handle.MouseMove+=(s,e)=>{
+                if(!handle.IsMouseCaptured || e.LeftButton!=MouseButtonState.Pressed)return;
+                var delta=e.GetPosition(canvas)-start;
+                if(delta.Length<1.5 && frame.Pending==null)return;
+                bool snap=(Keyboard.Modifiers&ModifierKeys.Shift)==0;
+                var next=frame.Preview(edge,delta,snap);
+                if(snap)ShowGuides(next);else ClearGuides();
+            };
+            handle.LostMouseCapture+=(s,e)=>{if(e.OriginalSource==handle)Reset();};
+            handle.MouseLeftButtonUp+=(s,e)=>{
+                if(!handle.IsMouseCaptured)return;
+                var n=frame.Pending;handle.ReleaseMouseCapture();e.Handled=true;
+                frame.Commit(edge,n);
+            };
+        }
+
+        void BoxMenu(Box box)
+        {
+            var colors=Ui.Item("背景颜色");var alpha=Ui.Item("背景不透明度");var sizes=Ui.Item("图标大小");
+            for(int i=0;i<Tints.Length;i++)
+            {
+                int value=i;colors.Items.Add(Ui.Item(TintNames[i],()=>owner.Change(m=>box.Tint=value),box.Tint==value));
+            }
+            foreach(int value in new[]{0,5,10,12,15,20,30,40,55,70,85})
+                alpha.Items.Add(Ui.Item(value+"%",()=>owner.Change(m=>box.Opacity=value),box.Opacity==value));
+            foreach(int value in new[]{28,36,46})
+                sizes.Items.Add(Ui.Item(value==28?"小图标":value==36?"中等图标":"大图标",()=>owner.Change(m=>{box.List=false;box.Size=value;}),!box.List && box.Size==value));
+            var source=Model.Slots.Where(s=>s.BoxId==box.Id && owner.Live.ContainsKey(s.Key))
+                .OrderBy(s=>owner.Live[s.Key].Label,StringComparer.CurrentCultureIgnoreCase).Select(s=>s.Key).ToList();
+            Ui.Popup(Ui.Item("重命名",()=>owner.Rename(box),false,"\uE8AC"),
+                Ui.Item(box.Locked?"解锁位置":"锁定位置",()=>owner.Change(m=>box.Locked=!box.Locked),false,box.Locked?"\uE785":"\uE72E"),
+                Ui.Item(box.Collapsed?"展开":"折叠",()=>owner.Change(m=>box.Collapsed=!box.Collapsed)),null,
+                Ui.Item(box.List?"切换为图标":"切换为列表",()=>owner.Change(m=>box.List=!box.List)),sizes,colors,alpha,
+                Ui.Item("按名称排序",()=>owner.Change(m=>m.Place(source,box.Id))),null,
+                Ui.Item("新建格子",()=>owner.Create(),false,"\uE710"),Ui.Item("解散格子",()=>owner.Dissolve(box)));
+        }
+    }
+}
