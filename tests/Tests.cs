@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -223,6 +224,17 @@ namespace Qige
                 foreach(var v in Walk<T>(next))yield return v;
             }
         }
+        static void RenderBox(Board board,Board.BoxFrame frame,string file)
+        {
+            board.UpdateLayout();Pump();
+            var stage=(Grid)board.Parent;
+            var area=frame.TransformToAncestor(stage).TransformBounds(new Rect(frame.RenderSize));
+            area.Inflate(6,6);
+            var sample=new Border{Background=new VisualBrush(stage){ViewboxUnits=BrushMappingMode.Absolute,
+                Viewbox=area,Stretch=Stretch.Fill}};
+            sample.Measure(area.Size);sample.Arrange(new Rect(area.Size));
+            Render(sample,file,2.2);
+        }
         static void DragTest(Manager manager,string dir)
         {
             bool Near(double a,double b)=>Math.Abs(a-b)<1e-6;
@@ -238,11 +250,29 @@ namespace Qige
                 var point=handle.TranslatePoint(new Point(handle.ActualWidth/2,handle.ActualHeight/2),frame);
                 Check(frame.InputHitTest(point)==handle,"resize border not reachable "+handle.Tag);
             }
+            var origin=Canvas.GetLeft(frame);
+            var originalBackground=frame.Background;
             var moved=frame.Preview(Edge.Move,new Vector(-7.75,0),true);Pump();
-            Check(Near((moved.X-box.X)*model.CellWidth,-7.75) && Near(Canvas.GetLeft(frame),moved.X*model.CellWidth+BoxDrag.Gap/2),"move rounded to cells");
+            Check(Near((moved.X-box.X)*model.CellWidth,-7.75) && Near(Canvas.GetLeft(frame)+frame.RenderTransform.Value.OffsetX,moved.X*model.CellWidth+BoxDrag.Gap/2),"move rounded to cells");
+            Check(Canvas.GetLeft(frame)==origin && frame.Child.CacheMode is BitmapCache && frame.Background==originalBackground,"drag relayout or changed fill");
             Check(Json(model)==original,"drag wrote temporary state");
             frame.Cancel();
-            Check(Near(Canvas.GetLeft(frame),box.X*model.CellWidth+BoxDrag.Gap/2),"cancel did not restore position");
+            Check(Near(Canvas.GetLeft(frame),box.X*model.CellWidth+BoxDrag.Gap/2) && frame.RenderTransform.Value.IsIdentity && frame.Child.CacheMode==null,"cancel did not restore position");
+            var p=new Point(box.X*model.CellWidth+40,box.Y*94+40);
+            var drag=new Board.ItemDrag(board,Ui.Logo,36,new Vector(-8,-9));
+            drag.Move(p);Pump();
+            Check(drag.Outline.Background==null && drag.Outline.BorderBrush!=null && !drag.Outline.IsHitTestVisible &&
+                Near(drag.Outline.Width,frame.Width) && Near(drag.Outline.Height,frame.Height),"drop hint must only outline the target");
+            Check(Near(drag.Outline.RenderTransform.Value.OffsetX,origin) && frame.Background==originalBackground,"drop target offset or fill");
+            var location=drag.Outline.RenderTransform.Value;
+            for(int i=0;i<500;i++)drag.Move(new Point(p.X+i*.1,p.Y+i*.05));
+            Check(location==drag.Outline.RenderTransform.Value && frame.IsArrangeValid && drag.Outline.IsArrangeValid &&
+                Near(drag.Icon.RenderTransform.Value.OffsetX,p.X+49.9-8),"drag inside a box must move just the pointer image");
+            RenderBox(board,frame,"drop-outline.png");
+            drag.Move(new Point(2,2));
+            Check(Near(drag.Outline.Width,model.CellWidth-6) && drag.Outline.Background==null,"loose desktop outline");
+            drag.Remove();Pump();
+            Check(drag.Outline.Parent==null && drag.Icon.Parent==null && original==Json(model),"drag cleanup changed items");
             var moved2=frame.Preview(Edge.Move,new Vector(-15.75,0),true);
             frame.Cancel();frame.Commit(Edge.Move,moved2);Pump();
             Check(Near(model.Boxes.First().X,moved2.X),"fractional release lost");
@@ -303,11 +333,52 @@ namespace Qige
                 Walk<TextBox>(dialog).First().Text=value;
                 Walk<Button>(dialog).First(b=>b.IsDefault).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             }
-            Inspect(()=>owner.Create(loose,3,2),w=>Submit(w,"研发工具"));
+            var board=panel.Preview;
+            TextBox Editor()
+            {
+                Pump();
+                Check(board.EditingTitle && !Application.Current.Windows.OfType<Window>().Any(w=>w!=panel && w.IsVisible),"expected inline editor without dialog");
+                var field=Walk<TextBox>(board).Single();
+                Check(field.IsKeyboardFocused && field.SelectedText==field.Text && field.SelectionOpacity<.6 &&
+                    System.Windows.Documents.AdornerLayer.GetAdornerLayer(field)!=null,"title focus, selection or caret");
+                return field;
+            }
+            void TypeName(TextBox field,string name,Key key)
+            {
+                field.Text=name;
+                var args=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(field),0,key){RoutedEvent=Keyboard.PreviewKeyDownEvent};
+                field.RaiseEvent(args);Pump();
+                Check(args.Handled && !board.EditingTitle && !Walk<TextBox>(board).Any(),"editor still open after "+key);
+            }
+            owner.Create(loose,3,2);
+            TypeName(Editor(),"研发工具",Key.Enter);
+            owner.Undo();Pump();
+            Check(original==Json(owner.Data.Current),"new box and its first name must undo together");
+            owner.Create(loose,3,2);
+            TypeName(Editor(),"研发工具",Key.Enter);
             var newBox=owner.Data.Current.Boxes.Single(b=>b.Title=="研发工具");
             Check(loose.All(key=>owner.Data.Current.Find(key).BoxId==newBox.Id),"selection to box");
-            Inspect(()=>owner.Rename(newBox),w=>Submit(w,"常用"));
-            Check(newBox.Title=="常用","rename");
+            board.BeginRename(newBox);
+            var input=Editor();
+            var frame=Walk<Board.BoxFrame>(board).Single(b=>b.Original==newBox);
+            var center=input.TranslatePoint(new Point(input.ActualWidth/2,input.ActualHeight/2),frame);
+            Check(Math.Abs(center.X-frame.ActualWidth/2)<1.5 && Math.Abs(center.Y-18)<2,"editor must replace title in situ");
+            RenderBox(board,frame,"inline-title.png");
+            TypeName(input,"取消输入",Key.Escape);
+            Check(newBox.Title=="研发工具","cancel changed the name");
+            board.BeginRename(newBox);TypeName(Editor(),"  ",Key.Enter);
+            Check(newBox.Title=="研发工具","blank changed the name");
+            board.BeginRename(newBox);TypeName(Editor(),"  常用  ",Key.Enter);
+            Check(newBox.Title=="常用" && Walk<TextBlock>(frame).Any(t=>t.Text=="常用"),"inline rename");
+            owner.Change(m=>{newBox.Locked=true;newBox.Collapsed=true;});Pump();
+            board.BeginRename(newBox);
+            input=Editor();input.Text="锁定的工具";
+            input.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice,0,input,board){RoutedEvent=Keyboard.LostKeyboardFocusEvent});
+            Pump();
+            Check(!board.EditingTitle && newBox.Title=="锁定的工具" && newBox.Locked && newBox.Collapsed,"rename on blur for locked collapsed box");
+            owner.Undo();owner.Undo();Pump();
+            newBox=owner.Data.Current.Group(newBox.Id);
+            Check(newBox.Title=="常用" && !newBox.Locked && !newBox.Collapsed,"name undo");
             panel.Preview.MoveAt(loose,new Point(2,490));
             Check(loose.All(k=>owner.Data.Current.Find(k).BoxId==""),"drag back out");
             Pump();
@@ -331,7 +402,7 @@ namespace Qige
             });
             while(owner.CanUndo)owner.Undo();
             Check(original==Json(owner.Data.Current),"undo interactions");
-            Console.WriteLine("PASS  create, rename, multi-item drag in/out, save, history and settings dialogs");
+            Console.WriteLine("PASS  inline creation and rename, focus loss, cancel, undo, multi-item drag in/out, save, history and settings dialogs");
         }
 
         static void MeterTest()
@@ -454,6 +525,12 @@ namespace Qige
                     {
                         Pump();Check(Native.GetParent(child.Handle)==parent.Handle,"not a desktop child");
                         Check((Native.GetWindowLong(child.Handle,-20)&0x80000)!=0,"no WS_EX_LAYERED");
+                        board.BeginRename(first);Pump();
+                        var input=Walk<TextBox>(board).Single();
+                        Check(input.Text==first.Title && input.SelectedText==first.Title && System.Windows.Documents.AdornerLayer.GetAdornerLayer(input)!=null,
+                              "desktop child needs inline keyboard input and caret");
+                        input.Text="取消桌面改名";board.EndTitleEdit(false);Pump();
+                        Check(!board.EditingTitle && retained==Json(owner.Data.Current),"desktop rename cancellation");
                         foreach(var g in new[]{(0,0,2560,1528),(1920,0,2560,1528),(1920,1080,2560,1528),(0,0,1366,710),(0,0,2560,1528)})
                         {
                             Check(Native.SetWindowPos(child.Handle,IntPtr.Zero,g.Item1,g.Item2,g.Item3,g.Item4,0x10),"failed to reposition");

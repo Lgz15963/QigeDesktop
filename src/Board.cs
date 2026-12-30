@@ -10,10 +10,10 @@ using System.Windows.Media;
 namespace Qige
 {
     // Both the preview and the shell child render this surface. Positions are in grid units.
-    internal sealed class Board : Grid
+    internal sealed partial class Board : Grid
     {
         double CW=>Model.CellWidth;
-        const double CH=BoxDrag.CellHeight;
+        const double CH=BoxDrag.CellHeight,HeaderHeight=34;
         const string DragFormat="QigeDesktop.Items.v1";
         static readonly string[] Tints={"#0C192B","#133C72","#075647","#54347F","#803532"};
         static readonly string[] TintNames={"墨灰","海蓝","松绿","藤紫","陶红"};
@@ -27,10 +27,14 @@ namespace Qige
         readonly Dictionary<string,Func<Point,int?>> targets=new Dictionary<string,Func<Point,int?>>();
         readonly HashSet<string> selection=new HashSet<string>(Layout.Keys);
         Layout Model=>owner.Data.Current;
+        internal bool Interacting=>EditingTitle || cancelTransform!=null || pressed!=null || rubber!=null;
         int page;
         string pressed;
         Point down;
-        Border rubber,dragHint;
+        Border rubber;
+        ItemDrag itemDrag;
+        Vector iconOffset;
+        double iconSize;
         HashSet<string> initial;
         internal Board(Manager owner)
         {
@@ -44,7 +48,8 @@ namespace Qige
                 HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Bottom,
                 Padding=new Thickness(4,1,4,1),Margin=new Thickness(6),Visibility=Visibility.Collapsed};
             Children.Add(bg);
-            MouseRightButtonUp+=(s,e)=>{e.Handled=true;BackgroundMenu(e.GetPosition(canvas));};
+            PreviewMouseDown+=(s,e)=>{if(EditingTitle && !titleEditor.IsMouseOver)EndTitleEdit(true);};
+            MouseRightButtonUp+=(s,e)=>{if(EditingTitle)return;e.Handled=true;BackgroundMenu(e.GetPosition(canvas));};
             MouseLeftButtonDown+=BeginSelection;
             PreviewMouseMove+=Motion;
             PreviewMouseLeftButtonUp+=Finish;
@@ -59,6 +64,7 @@ namespace Qige
 
         void Keys(object sender,KeyEventArgs e)
         {
+            if(EditingTitle)return;
             bool ctrl=(Keyboard.Modifiers&ModifierKeys.Control)!=0;
             if(ctrl && e.Key==Key.A){selection.UnionWith(tiles.Keys);PaintSelection();}
             else if(ctrl && e.Key==Key.Z)owner.Undo();
@@ -81,6 +87,7 @@ namespace Qige
         internal void ResetView(){page=0;scroll.Clear();selection.Clear();}
         internal void Draw()
         {
+            EndTitleEdit(true);
             cancelTransform?.Invoke();ClearRubber();EndDrag();targets.Clear();
             var m=Model;
             page=Math.Max(0,Math.Min(page,m.PageCount-1));
@@ -144,6 +151,10 @@ namespace Qige
                 if((Keyboard.Modifiers&ModifierKeys.Control)!=0 && selection.Remove(entry.Key)){PaintSelection();return;}
                 if(!selection.Contains(entry.Key) && (Keyboard.Modifiers&(ModifierKeys.Control|ModifierKeys.Shift))==0)selection.Clear();
                 selection.Add(entry.Key);PaintSelection();pressed=entry.Key;down=e.GetPosition(this);
+                iconSize=size;
+                iconOffset=body.Children[0].TranslatePoint(new Point(),canvas)-e.GetPosition(canvas);
+                if(iconOffset.X< -size || iconOffset.X>0 || iconOffset.Y< -size || iconOffset.Y>0)
+                    iconOffset=new Vector(-size/2,-size/2);
                 CaptureMouse();
             };
             tile.MouseRightButtonUp+=(s,e)=>{
@@ -156,6 +167,7 @@ namespace Qige
 
         void BeginSelection(object s,MouseButtonEventArgs e)
         {
+            if(EditingTitle)return;
             Focus();pressed=null;
             if((Keyboard.Modifiers&ModifierKeys.Control)==0)selection.Clear();
             PaintSelection();down=e.GetPosition(canvas);initial=new HashSet<string>(selection,Layout.Keys);
@@ -170,7 +182,7 @@ namespace Qige
         }
         void Finish(object s,MouseButtonEventArgs e)
         {
-            if(dragHint!=null)
+            if(itemDrag!=null)
             {
                 var point=e.GetPosition(canvas);
                 EndDrag();e.Handled=true;
@@ -182,13 +194,18 @@ namespace Qige
         }
         void EndDrag()
         {
-            if(pressed==null && dragHint==null)return;
-            if(dragHint!=null)canvas.Children.Remove(dragHint);
-            pressed=null;dragHint=null;
+            if(pressed==null && itemDrag==null)return;
+            itemDrag?.Remove();
+            pressed=null;itemDrag=null;
             if(IsMouseCaptured)ReleaseMouseCapture();
         }
-        Box BoxAt(Point p)=>Model.Boxes.FirstOrDefault(b=>b.Contains(p.X/CW,p.Y/CH) &&
-            (!b.Collapsed || p.Y-b.Y*CH<39));
+        Box BoxAt(Point p)
+        {
+            double x=p.X/CW,y=p.Y/CH;
+            foreach(var b in Model.Boxes)
+                if(b.Contains(x,y) && (!b.Collapsed || p.Y-b.Y*CH<39))return b;
+            return null;
+        }
         internal void MoveAt(string[] keys,Point p)
         {
             if(p.X<0 || p.Y<0 || p.X>=canvas.Width || p.Y>=Model.Rows*CH || keys.Length==0)return;
@@ -213,10 +230,10 @@ namespace Qige
                 }
                 PaintSelection();return;
             }
-            if(pressed==null || (dragHint==null && (e.GetPosition(this)-down).Length<5))return;
+            if(pressed==null || (itemDrag==null && (e.GetPosition(this)-down).Length<3))return;
             // Internal drags must also work in a child HwndSource without an OLE drop target.
             // Alt-drag delegates file copying to Windows for use by other applications.
-            if(dragHint==null && (Keyboard.Modifiers&ModifierKeys.Alt)!=0 && !owner.Demo)
+            if(itemDrag==null && (Keyboard.Modifiers&ModifierKeys.Alt)!=0 && !owner.Demo)
             {
                 EndDrag();
                 var data=new DataObject();
@@ -224,18 +241,8 @@ namespace Qige
                 var paths=SelectedFiles();if(paths.Count>0)data.SetFileDropList(paths);
                 DragDrop.DoDragDrop(this,data,DragDropEffects.Copy|DragDropEffects.Link);return;
             }
-            if(dragHint==null)
-            {
-                dragHint=new Border{CornerRadius=new CornerRadius(8),BorderBrush=Ui.B("#85EDFF"),BorderThickness=new Thickness(2),
-                    Background=Ui.B("#384B97FF"),IsHitTestVisible=false};
-                canvas.Children.Add(dragHint);
-            }
-            var point=e.GetPosition(canvas);
-            var box=BoxAt(point);
-            Canvas.SetLeft(dragHint,(box?.X??(int)(point.X/CW))*CW+5);
-            Canvas.SetTop(dragHint,(box?.Y??(int)(point.Y/CH))*CH+5);
-            dragHint.Width=(box?.W??1)*CW-10;
-            dragHint.Height=box?.Collapsed==true?42:(box?.H??1)*CH-10;
+            if(itemDrag==null)itemDrag=new ItemDrag(this,Catalog.Icon(owner.Live[pressed]),iconSize,iconOffset);
+            itemDrag.Move(e.GetPosition(canvas));
         }
 
         StringCollection SelectedFiles()
@@ -292,7 +299,7 @@ namespace Qige
         {
             int x=Math.Max(1,(int)(p.X/CW)),y=Math.Max(0,(int)(p.Y/CH));
             return new[]{
-                new CommandItem("新建格子",()=>owner.Create(null,x,y),"\uE710"),null,
+                new CommandItem("新建格子",()=>owner.Create(null,x,y,this),"\uE710"),null,
                 new CommandItem("一键桌面整理",owner.Organize,"\uECA5"),
                 new CommandItem("备份布局",owner.SaveAs,"\uE74E"),
                 new CommandItem("还原布局",owner.History,"\uE81C"),null,
@@ -307,14 +314,14 @@ namespace Qige
             if(keys.Length==0)return;
             var paths=keys.Select(k=>owner.Live[k].Path).ToArray();
             var items=new List<CommandItem>{
-                new CommandItem("用所选 "+keys.Length+" 项新建格子",()=>owner.Create(keys),"\uE710")};
+                new CommandItem("用所选 "+keys.Length+" 项新建格子",()=>owner.Create(keys,source:this),"\uE710")};
             if(Model.Boxes.Count>0)items.Add(new CommandItem("移入格子",null,"\uE8B7",
                 Model.Boxes.Select(box=>new CommandItem(box.Title,()=>owner.Change(m=>m.Move(keys,box.Id),"已移入 "+box.Title))).ToArray()));
             if(keys.Any(k=>Model.Find(k)?.BoxId!=""))items.Add(new CommandItem("移出到桌面",()=>owner.Change(m=>m.Move(keys,"")),"\uE7F4"));
             if(entry.Kind!=Kind.System)items.Add(new CommandItem("打开所在位置",()=>Catalog.Locate(entry),"\uE838"));
             if(owner.Demo)
             {
-                Ui.Popup(Ui.Item("用所选项新建格子",()=>owner.Create(keys)),
+                Ui.Popup(Ui.Item("用所选项新建格子",()=>owner.Create(keys,source:this)),
                     Ui.Item("移出到桌面",()=>owner.Change(m=>m.Move(keys,""))));
                 return;
             }
@@ -330,21 +337,37 @@ namespace Qige
         internal sealed class BoxFrame : Border
         {
             readonly Manager manager;
+            readonly TranslateTransform offset=new TranslateTransform();
             internal readonly Box Original;
+            internal Grid Header;
+            internal Action RefreshTitle;
             internal Action<Box> Display;
             internal Box Pending { get; private set; }
             static readonly Brush Valid=Ui.B("#B2FFFFFF"),Conflict=Ui.B("#EFFFBB89");
-            internal BoxFrame(Manager manager,Box box){this.manager=manager;Original=box;}
+            internal BoxFrame(Manager manager,Box box){this.manager=manager;Original=box;RenderTransform=offset;}
             internal Box Preview(Edge edge,Vector delta,bool snap)
             {
                 var layout=manager.Data.Current;
-                Pending=BoxDrag.Preview(layout,Original,edge,delta.X,delta.Y,snap);
-                Panel.SetZIndex(this,100);
+                var candidate=BoxDrag.Preview(layout,Original,edge,delta.X,delta.Y,snap);
+                if(Pending==null)
+                {
+                    Panel.SetZIndex(this,100);
+                    if(edge==Edge.Move)Child.CacheMode=new BitmapCache{SnapsToDevicePixels=true};
+                }
+                else if(Pending.X==candidate.X && Pending.Y==candidate.Y && Pending.W==candidate.W && Pending.H==candidate.H)
+                    return Pending;
+                Pending=candidate;
                 BorderBrush=layout.Fits(Pending)?Valid:Conflict;
-                Display(Pending);return Pending;
+                offset.X=(Pending.X-Original.X)*layout.CellWidth;
+                offset.Y=(Pending.Y-Original.Y)*CH;
+                if(edge!=Edge.Move)Display(Pending);
+                return Pending;
             }
             internal void Cancel()
             {
+                if(Pending==null)return;
+                offset.X=offset.Y=0;
+                Child.CacheMode=null;
                 Pending=null;Panel.SetZIndex(this,0);BorderBrush=Brushes.Transparent;Display(Original);
             }
             internal void Commit(Edge edge,Box next)
@@ -357,14 +380,19 @@ namespace Qige
         }
         void DrawBox(Box box)
         {
-            const double header=34;
+            const double header=HeaderHeight;
             var frame=new BoxFrame(owner,box){Background=BoxBrush(box),BorderBrush=Brushes.Transparent,
                 BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(3),ClipToBounds=true};
             var inner=new Grid();frame.Child=inner;
             var bar=new Grid{Height=header,VerticalAlignment=VerticalAlignment.Top,Background=Brushes.Transparent};
             var title=Ui.Text(box.Title,11.6,"White");
             title.TextAlignment=TextAlignment.Center;title.Margin=new Thickness(8,0,8,0);title.Effect=Ui.Shadow(2.4,1,.95);
-            title.ToolTip=box.Title+"  ·  "+Model.Slots.Count(i=>i.BoxId==box.Id && owner.Live.ContainsKey(i.Key))+" 项";
+            frame.Header=bar;
+            frame.RefreshTitle=()=>{
+                title.Text=box.Title;
+                title.ToolTip=box.Title+"  ·  "+Model.Slots.Count(i=>i.BoxId==box.Id && owner.Live.ContainsKey(i.Key))+" 项";
+            };
+            frame.RefreshTitle();
             bar.Children.Add(title);
             var left=Ui.Row();left.HorizontalAlignment=HorizontalAlignment.Left;left.Margin=new Thickness(4,0,0,0);
             left.Append(Ui.Btn("",()=>owner.Change(m=>box.Locked=!box.Locked),box.Locked?"\uE72E":"\uE785","Glass",box.Locked?"解锁位置":"锁定位置"));
@@ -385,8 +413,8 @@ namespace Qige
             }
             frame.MouseEnter+=(s,e)=>Tools(true);
             frame.MouseLeave+=(s,e)=>Tools(false);
-            frame.MouseRightButtonUp+=(s,e)=>{e.Handled=true;BoxMenu(box);};
-            frame.MouseLeftButtonDown+=(s,e)=>{selection.Clear();PaintSelection();Focus();e.Handled=true;};
+            frame.MouseRightButtonUp+=(s,e)=>{if(EditingTitle)return;e.Handled=true;BoxMenu(box);};
+            frame.MouseLeftButtonDown+=(s,e)=>{if(EditingTitle)return;selection.Clear();PaintSelection();Focus();e.Handled=true;};
             frame.Drop+=(s,e)=>CommitDrop(e,box,null);
             inner.Children.Add(bar);
 
@@ -415,15 +443,18 @@ namespace Qige
                 // Reposition the existing visuals on every size change. No disk I/O or icon reload in a drag.
                 reflow=(width,height)=>{
                     double available=width-10;
-                    double pitch=box.Size==36?CW:box.Size==46?92:65;
-                    across=box.List?1:Math.Max(1,(int)Math.Floor((width+BoxDrag.Gap)/pitch+.20));
-                    tw=available/across;
-                    foreach(var icon in icons)
+                    if(content.Width!=available)
                     {
-                        var tile=icon.Item2;tile.Width=tw-1;
-                        Canvas.SetLeft(tile,icon.Item1%across*tw);Canvas.SetTop(tile,icon.Item1/across*th);
+                        double pitch=box.Size==36?CW:box.Size==46?92:65;
+                        across=box.List?1:Math.Max(1,(int)Math.Floor((width+BoxDrag.Gap)/pitch+.20));
+                        tw=available/across;
+                        foreach(var icon in icons)
+                        {
+                            var tile=icon.Item2;tile.Width=tw-1;
+                            Canvas.SetLeft(tile,icon.Item1%across*tw);Canvas.SetTop(tile,icon.Item1/across*th);
+                        }
+                        content.Width=available;
                     }
-                    content.Width=available;
                     content.Height=Math.Max(height-header-9,Math.Ceiling((double)count/across)*th);
                     if(count==0){hint.Width=available;Canvas.SetTop(hint,Math.Max(0,content.Height/2-10));}
                 };
@@ -453,13 +484,13 @@ namespace Qige
             void Display(Box b)
             {
                 double width=b.W*CW-BoxDrag.Gap,height=b.Collapsed?header+2:b.H*CH-BoxDrag.Gap;
-                Canvas.SetLeft(frame,b.X*CW+BoxDrag.Gap/2);Canvas.SetTop(frame,b.Y*CH+BoxDrag.Gap/2);
                 if(frame.Width!=width || frame.Height!=height)
                 {
                     frame.Width=width;frame.Height=height;reflow?.Invoke(width,height);Tools(frame.IsMouseOver);
                 }
             }
-            canvas.Children.Add(frame);frame.Display=Display;Display(box);
+            Put(canvas,frame,box.X*CW+BoxDrag.Gap/2,box.Y*CH+BoxDrag.Gap/2);
+            frame.Display=Display;Display(box);
             AttachTransform(bar,frame,Edge.Move);
             if(box.Locked)return;
 
@@ -489,51 +520,74 @@ namespace Qige
         void AttachTransform(FrameworkElement handle,BoxFrame frame,Edge edge)
         {
             Point start=new Point();var box=frame.Original;
-            var guides=new List<Border>();
+            var guides=new Dictionary<(bool vertical,double value),Border>();
             void ClearGuides()
             {
-                foreach(var guide in guides)canvas.Children.Remove(guide);
+                foreach(var guide in guides.Values)canvas.Children.Remove(guide);
                 guides.Clear();
             }
             void ShowGuides(Box b)
             {
-                ClearGuides();
-                var others=Model.Boxes.Where(o=>o!=box).ToList();
+                // Aligned edges tend to persist across frames. Only add and remove actual changes.
+                if(guides.Count>0)
+                    foreach(var key in guides.Keys.ToArray())
+                    {
+                        double v=key.value;
+                        if(key.vertical?(v==b.X || v==b.Right):(v==b.Y || v==b.Bottom))continue;
+                        canvas.Children.Remove(guides[key]);guides.Remove(key);
+                    }
                 void Line(bool vertical,double value)
                 {
+                    if(guides.ContainsKey((vertical,value)))return;
                     var line=new Border{Width=vertical?1:canvas.Width,Height=vertical?canvas.Height:1,
                         Background=Ui.B("#CD7EDCFF"),IsHitTestVisible=false};
-                    Panel.SetZIndex(line,101);guides.Add(line);
+                    Panel.SetZIndex(line,101);guides.Add((vertical,value),line);
                     Put(canvas,line,vertical?value*CW:0,vertical?0:value*CH);
                 }
-                foreach(var v in new[]{b.X,b.Right})
-                    if(others.Any(o=>Math.Abs(o.X-v)<Box.Eps || Math.Abs(o.Right-v)<Box.Eps))Line(true,v);
-                foreach(var v in new[]{b.Y,b.Bottom})
-                    if(others.Any(o=>Math.Abs(o.Y-v)<Box.Eps || Math.Abs(o.Bottom-v)<Box.Eps))Line(false,v);
+                bool Same(double v,double a,double c)=>Math.Abs(v-a)<Box.Eps || Math.Abs(v-c)<Box.Eps;
+                foreach(var o in Model.Boxes)
+                {
+                    if(o==box)continue;
+                    if(Same(b.X,o.X,o.Right))Line(true,b.X);
+                    if(Same(b.Right,o.X,o.Right))Line(true,b.Right);
+                    if(Same(b.Y,o.Y,o.Bottom))Line(false,b.Y);
+                    if(Same(b.Bottom,o.Y,o.Bottom))Line(false,b.Bottom);
+                }
+            }
+            Vector latest=default;
+            bool queued=false;
+            void Flush(object sender,EventArgs args)
+            {
+                if(queued){CompositionTarget.Rendering-=Flush;queued=false;}
+                if(!handle.IsMouseCaptured)return;
+                bool snap=(Keyboard.Modifiers&ModifierKeys.Shift)==0;
+                var next=frame.Preview(edge,latest,snap);
+                if(snap)ShowGuides(next);else ClearGuides();
             }
             void Reset()
             {
+                if(queued){CompositionTarget.Rendering-=Flush;queued=false;}
                 ClearGuides();cancelTransform=null;frame.Cancel();
             }
             if(edge==Edge.Move)handle.Cursor=box.Locked?Cursors.Arrow:Cursors.SizeAll;
             handle.MouseLeftButtonDown+=(s,e)=>{
                 e.Handled=true;
-                if(edge==Edge.Move && e.ClickCount==2){owner.Rename(box);return;}
+                if(edge==Edge.Move && e.ClickCount==2){BeginRename(box);return;}
                 if(box.Locked)return;
                 Focus();start=e.GetPosition(canvas);
                 if(handle.CaptureMouse())cancelTransform=()=>handle.ReleaseMouseCapture();
             };
             handle.MouseMove+=(s,e)=>{
                 if(!handle.IsMouseCaptured || e.LeftButton!=MouseButtonState.Pressed)return;
-                var delta=e.GetPosition(canvas)-start;
-                if(delta.Length<1.5 && frame.Pending==null)return;
-                bool snap=(Keyboard.Modifiers&ModifierKeys.Shift)==0;
-                var next=frame.Preview(edge,delta,snap);
-                if(snap)ShowGuides(next);else ClearGuides();
+                latest=e.GetPosition(canvas)-start;
+                if(queued || (latest.LengthSquared<2.25 && frame.Pending==null))return;
+                queued=true;CompositionTarget.Rendering+=Flush;
             };
             handle.LostMouseCapture+=(s,e)=>{if(e.OriginalSource==handle)Reset();};
             handle.MouseLeftButtonUp+=(s,e)=>{
                 if(!handle.IsMouseCaptured)return;
+                latest=e.GetPosition(canvas)-start;
+                if(queued || frame.Pending!=null || latest.LengthSquared>=2.25)Flush(null,EventArgs.Empty);
                 var n=frame.Pending;handle.ReleaseMouseCapture();e.Handled=true;
                 frame.Commit(edge,n);
             };
@@ -552,12 +606,12 @@ namespace Qige
                 sizes.Items.Add(Ui.Item(value==28?"小图标":value==36?"中等图标":"大图标",()=>owner.Change(m=>{box.List=false;box.Size=value;}),!box.List && box.Size==value));
             var source=Model.Slots.Where(s=>s.BoxId==box.Id && owner.Live.ContainsKey(s.Key))
                 .OrderBy(s=>owner.Live[s.Key].Label,StringComparer.CurrentCultureIgnoreCase).Select(s=>s.Key).ToList();
-            Ui.Popup(Ui.Item("重命名",()=>owner.Rename(box),false,"\uE8AC"),
+            Ui.Popup(Ui.Item("重命名",()=>BeginRename(box),false,"\uE8AC"),
                 Ui.Item(box.Locked?"解锁位置":"锁定位置",()=>owner.Change(m=>box.Locked=!box.Locked),false,box.Locked?"\uE785":"\uE72E"),
                 Ui.Item(box.Collapsed?"展开":"折叠",()=>owner.Change(m=>box.Collapsed=!box.Collapsed)),null,
                 Ui.Item(box.List?"切换为图标":"切换为列表",()=>owner.Change(m=>box.List=!box.List)),sizes,colors,alpha,
                 Ui.Item("按名称排序",()=>owner.Change(m=>m.Place(source,box.Id))),null,
-                Ui.Item("新建格子",()=>owner.Create(),false,"\uE710"),Ui.Item("解散格子",()=>owner.Dissolve(box)));
+                Ui.Item("新建格子",()=>owner.Create(source:this),false,"\uE710"),Ui.Item("解散格子",()=>owner.Dissolve(box)));
         }
     }
 }

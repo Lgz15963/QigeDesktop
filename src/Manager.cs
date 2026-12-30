@@ -142,6 +142,9 @@ namespace Qige
         internal void RefreshFiles(bool force)
         {
             if(Demo)return;
+            // Defer file watcher redraws until the drag or IME composition has finished.
+            if(!force && (desktop?.Interacting==true || Panel?.Preview.Interacting==true))
+            {Interlocked.Exchange(ref dirty,1);return;}
             var next=Catalog.Scan().ToDictionary(e=>e.Key,Layout.Keys);
             bool changed=next.Count!=Live.Count || next.Any(p=>!Live.TryGetValue(p.Key,out var old) || old.Label!=p.Value.Label || old.Kind!=p.Value.Kind);
             if(force)Catalog.RefreshIcons();
@@ -168,6 +171,10 @@ namespace Qige
                 return false;
             }
         }
+        void Remember(Layout before)
+        {
+            undo.Add(before);if(undo.Count>32)undo.RemoveAt(0);
+        }
         internal void Change(Action<Layout> update,string note=null)
         {
             var before=Data.Current.Copy();
@@ -176,7 +183,7 @@ namespace Qige
                 update(Data.Current);
                 Data.Current.Validate();
                 if(!Persist()){Data.Current=before;Paint();return;}
-                undo.Add(before);if(undo.Count>32)undo.RemoveAt(0);
+                Remember(before);
                 Paint();Note(note);
             }
             catch
@@ -204,23 +211,33 @@ namespace Qige
             RefreshFiles(false);ResetView();
             Change(m=>m.Organize(Live.Values,Data.GroupApps),"已按类型整理，手动格子保持不变");
         }
-        internal void Create(IEnumerable<string> keys=null,int? x=null,int? y=null)
+        internal void Create(IEnumerable<string> keys=null,int? x=null,int? y=null,Board source=null)
         {
-            string title=Ui.Prompt(Panel,"新建格子","新建格子","创建");
-            if(title==null)return;
+            var target=source??(Panel?.IsVisible==true && Panel.WindowState!=WindowState.Minimized?Panel.Preview:desktop);
+            target?.EndTitleEdit(true);
             var next=Data.Current.Copy();
-            var box=next.Add(title,4,3,x,y);
+            var box=next.Add("新建格子",4,3,x,y);
             if(box==null)
             {
                 MessageBox.Show("主屏没有可放下格子的连续空间。请缩小或解散部分格子。","栖格桌面");return;
             }
             if(keys!=null)next.Move(keys.Where(k=>Live.ContainsKey(k)),box.Id);
-            Change(m=>Data.Current=next,"已创建「"+title+"」");
+            Change(m=>Data.Current=next);
+            if(Data.Current==next)target?.BeginRename(box,true);
         }
-        internal void Rename(Box box)
+        internal void Rename(Box box,string name,bool justCreated)
         {
-            string title=Ui.Prompt(Panel,"格子名称",box.Title,"完成");
-            if(title!=null && title!=box.Title)Change(m=>box.Title=title);
+            var title=name.Trim();
+            if(title.Length==0 || title.Length>64 || title==box.Title || !Data.Current.Boxes.Contains(box))return;
+            // Creation and its first title are one undo step. Keep all mouse targets alive on blur.
+            var before=justCreated?null:Data.Current.Copy();
+            var previous=box.Title;
+            box.Title=title;
+            if(!Persist()){box.Title=previous;return;}
+            if(before!=null)Remember(before);
+            desktop?.RefreshTitle(box);
+            Panel?.Preview.RefreshTitle(box);
+            Panel?.UpdateStatus();
         }
         internal void Dissolve(Box box)
         {

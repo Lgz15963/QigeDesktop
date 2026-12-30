@@ -43,7 +43,7 @@ namespace Qige
             undo=Ui.Btn("",owner.Undo,"\uE7A7","Flat","撤销上一步  Ctrl+Z");
             actions.Append(undo);
             actions.Append(Ui.Btn("一键整理",owner.Organize,"\uE945","Primary","按类型整理桌面图标"));
-            actions.Append(Ui.Btn("新建格子",()=>owner.Create(),"\uE710"));
+            actions.Append(Ui.Btn("新建格子",()=>owner.Create(source:Preview),"\uE710"));
             actions.Append(Ui.Btn("保存布局",owner.SaveAs,"\uE74E",null,"保存布局  Ctrl+S"));
             history=Ui.Btn("布局记录",owner.History,"\uE81C");actions.Append(history);
             actions.Append(new Border{Background=Ui.B("#DDE5F1"),Width=1,Height=22},15);
@@ -90,11 +90,12 @@ namespace Qige
                 if(owner.Active || (!owner.Demo && owner.Data.Monitor.Enabled))Hide();else Dispatcher.BeginInvoke(new Action(owner.Quit));
             };
             PreviewKeyDown+=(s,e)=>{
+                if(Preview.EditingTitle)return;
                 if(e.Key==Key.F5){owner.RefreshFiles(true);e.Handled=true;return;}
                 if(Keyboard.Modifiers!=ModifierKeys.Control)return;
                 if(e.Key==Key.S)owner.SaveAs();
                 else if(e.Key==Key.Z)owner.Undo();
-                else if(e.Key==Key.N)owner.Create();
+                else if(e.Key==Key.N)owner.Create(source:Preview);
                 else return;
                 e.Handled=true;
             };
