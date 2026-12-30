@@ -28,6 +28,21 @@ namespace Qige
             try
             {
                 Check(!Integration.Startup && !Integration.Verb,"fresh preferences");
+                using(var key=Registry.CurrentUser.CreateSubKey(Integration.Scratch+@"\InprocServer32"))
+                {
+                    Check(!Integration.IsEmptyServer(null) && !Integration.IsEmptyServer(key),"missing value mistaken for a classic override");
+                    key.SetValue("","CustomMenu.dll");
+                    Check(!Integration.IsEmptyServer(key),"custom handler mistaken for classic override");
+                    key.SetValue("","");
+                    Check(Integration.IsEmptyServer(key) && (string)key.GetValue("")=="","explicit empty override ignored or edited");
+                }
+                Check(ShellMenus.UseExplorer(22000,true,false,false) && ShellMenus.UseExplorer(26300,true,false,false),
+                    "stock Windows 11 must delegate background clicks");
+                Check(!ShellMenus.UseExplorer(19045,true,false,false) && !ShellMenus.UseExplorer(26300,true,false,true) &&
+                    !ShellMenus.UseExplorer(26300,false,false,false) && !ShellMenus.UseExplorer(26300,true,true,false),
+                    "classic, file and extended menus must use shell verbs");
+                var packed=ShellMenus.ScreenPoint(new Native.Point{X=-1782,Y=-31}).ToInt32();
+                Check((short)packed==-1782 && (short)(packed>>16)==-31,"signed desktop screen coordinates");
                 Integration.SetStartup(true);Integration.SetVerb(true);
                 Check(Integration.Startup && Integration.Verb,"registry toggles");
                 using(var k=Registry.CurrentUser.OpenSubKey(Integration.RunPath))
@@ -525,6 +540,9 @@ namespace Qige
                 {
                     void Click(string label)=>Walk<Button>(w).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)==label)
                         .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var classic=Walk<CheckBox>(w).Single(c=>(c.Content as string)?.Contains("经典右键菜单")==true);
+                    Check(classic.IsChecked==false,"classic desktop menu should be opt-in");
+                    classic.IsChecked=true;
                     Click("图标间距");
                     var page=Walk<SpacingPage>(w).Single();
                     Walk<CheckBox>(page).Last().IsChecked=false;
@@ -532,10 +550,10 @@ namespace Qige
                     Click(action);
                 }
                 Inspect(owner.Settings,w=>ChangeSpacing(w,"取消"));
-                Check(owner.Data.Spacing.Vertical==0,"cancel applied a setting");
+                Check(owner.Data.Spacing.Vertical==0 && !owner.Data.ClassicDesktopMenu,"cancel applied a setting");
                 Inspect(owner.Settings,w=>ChangeSpacing(w,"保存"));
                 var saved=owner.Store.Load();
-                Check(saved.Spacing.Horizontal==0 && saved.Spacing.Vertical==162 &&
+                Check(saved.ClassicDesktopMenu && saved.Spacing.Horizontal==0 && saved.Spacing.Vertical==162 &&
                       Math.Abs(board.GridSpacing.Y*board.GridSpacing.Scale-162)<.01,"save or immediate redraw failed");
                 Check(Json(saved.Current)==beforeSettings,"saving spacing edited the layout");
             }
@@ -715,6 +733,15 @@ namespace Qige
                         }
                         Check(board.FileTarget(Center(group))==group && board.FileTarget(Center(folder))==folder &&
                             board.FileTarget(Center(a))==null && board.FileTarget(Center(bin))==bin,"real folder and bin hit test");
+                        Check(!ShellMenus.TryBackground(child.Handle,new Native.Point()),"a preview must never forward a click to Explorer");
+                        Check(ShellMenus.Populate(child,new[]{edit.Path},false,rename:()=>{},inspect:(menu,verb)=>{
+                            var verbsByPosition=Enumerable.Range(0,NativeMenu.GetMenuItemCount(menu))
+                                .Select(i=>verb(ShellMenus.GetMenuItemID(menu,i))).ToArray();
+                            Check(verbsByPosition.Contains("rename",StringComparer.OrdinalIgnoreCase),"missing Windows rename verb");
+                        })>0,"file menu unavailable");
+                        Check(ShellMenus.Populate(child,new[]{a.Path,b.Path},false,extendedVerbs:true)>0,"multiple selection extended menu");
+                        Check(ShellMenus.Populate(child,new[]{bin.Path},false)>0,"recycle bin menu unavailable");
+                        Check(Json(model)==baseline && File.Exists(edit.Path),"building shell menus changed files or positions");
                         var drag=new Board.ItemDrag(board,Ui.Logo,32,new Vector(-10,-10));
                         drag.Move(Center(group));Pump();
                         Check(drag.Outline.Width<120 && Walk<TextBlock>(board).Any(t=>t.Text=="移动到 "+group.Label),
@@ -859,9 +886,12 @@ namespace Qige
                 var dashboard=owner.Panel=new Dashboard(owner) {WindowStartupLocation=WindowStartupLocation.Manual,Left=-24000,Top=-20000,ShowInTaskbar=false,ShowActivated=false};
                 dashboard.Show();Pump();
                 var hwnd=(HwndSource)PresentationSource.FromVisual(dashboard);
-                Check(ShellMenus.Populate(hwnd,Array.Empty<string>(),false,dashboard.Preview.BackgroundCommands(new Point()),menu=>{
+                string[] original=null;
+                ShellMenus.Populate(hwnd,Array.Empty<string>(),false,inspect:(menu,verb)=>original=NativeMenu.Titles(menu));
+                Check(ShellMenus.Populate(hwnd,Array.Empty<string>(),false,dashboard.Preview.BackgroundCommands(new Point()),(menu,verb)=>{
                     var roots=NativeMenu.Titles(menu);
                     Console.WriteLine("READ  "+string.Join(" | ",roots));
+                    Check(roots.Where(n=>n!=NativeMenu.Label).SequenceEqual(original),"changed Windows or extension entries or their order");
                     Check(roots.Count(n=>n==NativeMenu.Label)==1,"expected a single Qige cascade");
                     var sub=NativeMenu.GetSubMenu(menu,Array.IndexOf(roots,NativeMenu.Label));
                     var labels=NativeMenu.Titles(sub).Where(s=>s.Length>0).ToArray();

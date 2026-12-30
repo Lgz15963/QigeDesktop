@@ -93,6 +93,24 @@ namespace Qige
 #endif
         internal static bool Startup => string.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\"+RunPath,"QigeDesk","") as string,Command("--startup"),StringComparison.OrdinalIgnoreCase);
         internal static bool Verb => string.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\"+VerbPath+@"\command","","") as string,Command("--new"),StringComparison.OrdinalIgnoreCase);
+        // Only read Explorer's 64-bit registration. A missing default value or a
+        // third-party DLL is different from the explicit empty classic override.
+        internal static bool ClassicOverride()
+        {
+            const string path=@"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32";
+            try
+            {
+                using(var user=RegistryKey.OpenBaseKey(RegistryHive.CurrentUser,RegistryView.Registry64))
+                using(var key=user.OpenSubKey(path,false))
+                    return IsEmptyServer(key);
+            }
+            catch(Exception ex) when(ex is UnauthorizedAccessException || ex is System.Security.SecurityException || ex is IOException)
+            {
+                return false;
+            }
+        }
+        internal static bool IsEmptyServer(RegistryKey key)=>
+            key?.GetValue("",null,RegistryValueOptions.DoNotExpandEnvironmentNames) is string server && server.Length==0;
         static string Command(string arg) => "\""+Exe+"\" "+arg;
         internal static void SetStartup(bool on)
         {

@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Interop;
 
 namespace Qige
@@ -28,8 +30,10 @@ namespace Qige
             public int cbSize,mask;
             public IntPtr hwnd,verb,parameters,directory;
             public int show,hotKey;
-            public IntPtr icon;
+            public IntPtr icon,title,verbW,parametersW,directoryW,titleW;
+            public Native.Point position;
         }
+        static readonly int BasicCommandSize=Marshal.OffsetOf(typeof(Command),nameof(Command.title)).ToInt32();
         [ComImport,Guid("000214E6-0000-0000-C000-000000000046"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IShellFolder
         {
@@ -46,7 +50,8 @@ namespace Qige
         {
             [PreserveSig]int QueryContextMenu(IntPtr menu,uint position,uint first,uint last,uint flags);
             void InvokeCommand(ref Command info);
-            void GetCommandString();
+            [PreserveSig]int GetCommandString(UIntPtr id,uint flags,IntPtr reserved,
+                [Out,MarshalAs(UnmanagedType.LPWStr)]StringBuilder text,uint length);
         }
         [ComImport,Guid("BCFCE0A0-EC17-11D0-8D10-00A0C90F2719"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IContextMenu3
@@ -59,9 +64,10 @@ namespace Qige
         [DllImport("shell32.dll",PreserveSig=false)]static extern void SHCreateShellItemArrayFromIDLists(uint count,[In]IntPtr[] pidls,out IShellItemArray items);
         [DllImport("user32.dll")]static extern IntPtr CreatePopupMenu();
         [DllImport("user32.dll")]static extern bool DestroyMenu(IntPtr menu);
-        [DllImport("user32.dll")]static extern int GetMenuItemID(IntPtr menu,int index);
+        [DllImport("user32.dll")]internal static extern int GetMenuItemID(IntPtr menu,int index);
         [DllImport("user32.dll")]static extern uint GetMenuState(IntPtr menu,uint id,uint flags);
         [DllImport("user32.dll")]static extern bool GetCursorPos(out Native.Point point);
+        [DllImport("user32.dll")]static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr w,IntPtr l);
         [DllImport("user32.dll")]static extern int TrackPopupMenu(IntPtr menu,int flags,int x,int y,int reserved,IntPtr hwnd,IntPtr rect);
 
         static IContextMenu Context(IntPtr hwnd,string[] files)
@@ -113,7 +119,7 @@ namespace Qige
                     if(id<=0 || id>0x7fff || (GetMenuState(menu,(uint)id,0)&3)!=0)continue;
                     if(execute)
                     {
-                        var cmd=new Command{cbSize=Marshal.SizeOf(typeof(Command)),hwnd=hwnd,verb=new IntPtr(id-1),show=1};
+                        var cmd=new Command{cbSize=BasicCommandSize,hwnd=hwnd,verb=new IntPtr(id-1),show=1};
                         handler.InvokeCommand(ref cmd);
                     }
                     return true;
@@ -135,7 +141,7 @@ namespace Qige
                 // A canonical verb does not need numeric menu IDs. Avoid creating
                 // a popup and loading every third-party menu item for a keystroke.
                 name=Marshal.StringToHGlobalAnsi(verb);
-                var cmd=new Command{cbSize=Marshal.SizeOf(typeof(Command)),hwnd=hwnd,verb=name,show=1,mask=shift?ShiftDown:0};
+                var cmd=new Command{cbSize=BasicCommandSize,hwnd=hwnd,verb=name,show=1,mask=shift?ShiftDown:0};
                 handler.InvokeCommand(ref cmd);
             }
             finally
@@ -144,8 +150,16 @@ namespace Qige
                 Marshal.ReleaseComObject(handler);
             }
         }
-        internal static int Populate(HwndSource source,string[] paths,bool show,CommandItem[] commands=null,Action<IntPtr> inspect=null,bool extendedVerbs=false)
+        static string Verb(IContextMenu handler,int id)
         {
+            var text=new StringBuilder(256);
+            return handler.GetCommandString((UIntPtr)(uint)(id-1),4,IntPtr.Zero,text,(uint)text.Capacity)==0?text.ToString():"";
+        }
+        internal static int Populate(HwndSource source,string[] paths,bool show,CommandItem[] commands=null,Action<IntPtr,Func<int,string>> inspect=null,
+            bool extendedVerbs=false,Native.Point? anchor=null,Action rename=null,Action<string,ModifierKeys> invoked=null)
+        {
+            var pos=anchor.GetValueOrDefault();
+            if(show && !anchor.HasValue)GetCursorPos(out pos);
             IContextMenu handler=null;
             var menu=CreatePopupMenu();
             HwndSourceHook hook=null;
@@ -153,6 +167,7 @@ namespace Qige
             try
             {
                 uint flags=extendedVerbs?0x100u:0;
+                if(paths.Length==1 && rename!=null)flags|=0x10; // CMF_CANRENAME
                 int result=-1;
                 if(paths.Length==0)
                 {
@@ -171,8 +186,9 @@ namespace Qige
                     result=handler.QueryContextMenu(menu,0,1,0x7fff,flags);
                 }
                 Marshal.ThrowExceptionForHR(result);
-                extension.Add(menu,commands,paths.Length==0);
-                inspect?.Invoke(menu);
+                string CommandVerb(int value)=>value>0 && value<=0x7fff?Verb(handler,value):"";
+                extension.Add(menu,commands,paths.Length==0,CommandVerb);
+                inspect?.Invoke(menu,CommandVerb);
                 if(!show)return result&0xffff;
                 var extended=handler as IContextMenu3;
                 var secondary=handler as IContextMenu2;
@@ -190,14 +206,27 @@ namespace Qige
                     };
                     source.AddHook(hook);
                 }
-                GetCursorPos(out var pos);
                 Native.SetForegroundWindow(source.Handle);
                 int id=TrackPopupMenu(menu,0x102,pos.X,pos.Y,0,source.Handle,IntPtr.Zero);
                 if(extension.Actions.TryGetValue(id,out var run))source.Dispatcher.BeginInvoke(run);
                 else if(id>0 && id<=0x7fff)
                 {
-                    var cmd=new Command{cbSize=Marshal.SizeOf(typeof(Command)),hwnd=source.Handle,verb=new IntPtr(id-1),show=1};
-                    handler.InvokeCommand(ref cmd);
+                    string verb=Verb(handler,id);
+                    if(rename!=null && paths.Length==1 && string.Equals(verb,"rename",StringComparison.OrdinalIgnoreCase))
+                        source.Dispatcher.BeginInvoke(rename);
+                    else
+                    {
+                        // CMINVOKECOMMANDINFOEX. Read modifiers at invocation, so releasing
+                        // Shift after opening the extended menu doesn't force permanent deletion.
+                        int mask=0x4000|0x20000000; // UNICODE | PTINVOKE
+                        var keys=Keyboard.Modifiers;
+                        if((keys&ModifierKeys.Shift)!=0)mask|=0x10000000;
+                        if((keys&ModifierKeys.Control)!=0)mask|=0x40000000;
+                        var cmd=new Command{cbSize=Marshal.SizeOf(typeof(Command)),hwnd=source.Handle,mask=mask,
+                            verb=new IntPtr(id-1),verbW=new IntPtr(id-1),show=1,position=pos};
+                        handler.InvokeCommand(ref cmd);
+                        invoked?.Invoke(verb,keys);
+                    }
                 }
                 return id;
             }
@@ -208,13 +237,39 @@ namespace Qige
                 if(handler!=null)Marshal.ReleaseComObject(handler);
             }
         }
-        internal static void Show(FrameworkElement source,string[] paths,CommandItem[] options)
+        internal static bool UseExplorer(int build,bool background,bool extended,bool classic)
+            =>build>=22000 && background && !extended && !classic;
+
+        internal static IntPtr ScreenPoint(Native.Point point)
+            =>new IntPtr((point.X&0xffff)|(point.Y<<16));
+
+        // Let Explorer host its own Win11 menu. This is only valid on the actual
+        // desktop background. The hidden list cannot hit-test our rearranged tiles.
+        internal static bool TryBackground(IntPtr board,Native.Point point)
         {
-            bool more=(System.Windows.Input.Keyboard.Modifiers&System.Windows.Input.ModifierKeys.Shift)!=0;
+            var list=Native.ShellList();
+            if(list==IntPtr.Zero || Native.VisibleStyle(list) || !Native.IsWindow(board))return false;
+            var view=Native.GetParent(list);
+            if(view==IntPtr.Zero || Native.GetParent(board)!=view || !Native.IsWindowVisible(view))return false;
+            if(!Native.GetWindowRect(board,out var r) || point.X<r.L || point.Y<r.T || point.X>=r.R || point.Y>=r.B)return false;
+            if(point.X<short.MinValue || point.X>short.MaxValue || point.Y<short.MinValue || point.Y>short.MaxValue)return false;
+            return PostMessage(view,0x7b,view,ScreenPoint(point)); // WM_CONTEXTMENU
+        }
+        internal static void Show(FrameworkElement source,string[] paths,CommandItem[] options,
+            bool followDesktop=false,Native.Point? anchor=null,Action rename=null,Action<string,ModifierKeys> invoked=null)
+        {
+            bool more=(Keyboard.Modifiers&ModifierKeys.Shift)!=0;
+            if(!anchor.HasValue && GetCursorPos(out var cursor))anchor=cursor;
             source.Dispatcher.BeginInvoke(new Action(()=>{
                 if(!(PresentationSource.FromVisual(source) is HwndSource host) || host.IsDisposed)return;
-                try {Populate(host,paths,true,options,null,more);}
-                catch(COMException ex) when(ex.ErrorCode==unchecked((int)0x800704C7)){}
+                try
+                {
+                    if(followDesktop && anchor.HasValue &&
+                        UseExplorer(Environment.OSVersion.Version.Build,paths.Length==0,more,Integration.ClassicOverride()) &&
+                        TryBackground(host.Handle,anchor.Value))return;
+                    Populate(host,paths,true,options,null,more,anchor,rename,invoked);
+                }
+                catch(COMException ex) when(ex.ErrorCode==unchecked((int)0x800704C7) || ex.ErrorCode==unchecked((int)0x80004004)){}
                 catch(Exception e){MessageBox.Show("无法打开 Windows 菜单。\n"+e.Message,"栖格桌面");}
             }));
         }

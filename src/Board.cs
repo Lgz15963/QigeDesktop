@@ -54,7 +54,13 @@ namespace Qige
                 Padding=new Thickness(4,1,4,1),Margin=new Thickness(6),Visibility=Visibility.Collapsed};
             Children.Add(bg);
             PreviewMouseDown+=(s,e)=>{if(EditingTitle && !titleEditor.IsMouseOver)EndTitleEdit(true);};
-            MouseRightButtonUp+=(s,e)=>{if(EditingTitle)return;e.Handled=true;BackgroundMenu(e.GetPosition(canvas));};
+            MouseRightButtonUp+=(s,e)=>{
+                if(EditingTitle)return;
+                e.Handled=true;
+                if(Interacting)return;
+                Focus();SelectItems(Array.Empty<string>());
+                BackgroundMenu(e.GetPosition(canvas));
+            };
             MouseLeftButtonDown+=BeginSelection;
             PreviewMouseMove+=Motion;
             PreviewMouseLeftButtonUp+=Finish;
@@ -75,6 +81,14 @@ namespace Qige
         void Keys(object sender,KeyEventArgs e)
         {
             if(EditingTitle || fileBusy || outgoing!=null)return;
+            var key=e.Key==Key.System?e.SystemKey:e.Key;
+            if(FileCommands && !Interacting && ((key==Key.Apps && Keyboard.Modifiers==ModifierKeys.None) ||
+                (key==Key.F10 && Keyboard.Modifiers==ModifierKeys.Shift)))
+            {
+                e.Handled=true;
+                if(!e.IsRepeat)KeyboardMenu();
+                return;
+            }
             bool ctrl=Keyboard.Modifiers==ModifierKeys.Control;
             if(FileKey(e.Key,Keyboard.Modifiers,e.IsRepeat)){e.Handled=true;return;}
             if(ctrl && e.Key==Key.A)SelectItems(tiles.Keys);
@@ -193,7 +207,9 @@ namespace Qige
                 CaptureMouse();
             };
             tile.MouseRightButtonUp+=(s,e)=>{
-                e.Handled=true;Focus();
+                e.Handled=true;
+                if(Interacting)return;
+                Focus();
                 if(!selection.Contains(entry.Key))SelectItems(new[]{entry.Key});
                 ItemMenu(entry);
             };
@@ -348,11 +364,39 @@ namespace Qige
                 new CommandItem("设置中心",owner.Settings,"\uE713"),
                 new CommandItem("退出桌面整理",owner.Quit,"\uE7E8")};
         }
-        internal void BackgroundMenu(Point p)
-            =>ShellMenus.Show(this,Array.Empty<string>(),BackgroundCommands(p));
-        void ItemMenu(Entry entry)
+        void KeyboardMenu()
         {
-            var keys=selection.Where(k=>owner.Live.ContainsKey(k)).ToArray();
+            var key=OrderedKeys().FirstOrDefault();
+            var p=new Point(canvas.Width/2,canvas.Height/2);
+            if(key!=null && tiles.TryGetValue(key,out var tile))
+            {
+                tile.BringIntoView();UpdateLayout();
+                p=tile.TranslatePoint(new Point(tile.ActualWidth/2,tile.ActualHeight/2),canvas);
+            }
+            var screen=canvas.PointToScreen(p);
+            var anchor=new Native.Point{X=(int)Math.Round(screen.X),Y=(int)Math.Round(screen.Y)};
+            if(key==null)BackgroundMenu(p,anchor);
+            else ItemMenu(owner.Live[key],anchor);
+        }
+        internal void BackgroundMenu(Point p,Native.Point? anchor=null)
+            =>ShellMenus.Show(this,Array.Empty<string>(),BackgroundCommands(p),
+                FileCommands && !owner.Data.ClassicDesktopMenu,anchor,invoked:MenuInvoked);
+
+        void MenuInvoked(string verb,ModifierKeys modifiers)
+        {
+            if(!FileCommands)return;
+            switch(verb.ToLowerInvariant())
+            {
+                case "delete":owner.FileUndoPending=(modifiers&ModifierKeys.Shift)==0;break;
+                case "paste": case "pastelink": case "createshortcut":
+                    owner.FileUndoPending=true;break;
+                case "undo":owner.FileUndoPending=false;break;
+            }
+            owner.QueueRefresh();
+        }
+        void ItemMenu(Entry entry,Native.Point? anchor=null)
+        {
+            var keys=OrderedKeys();
             if(keys.Length==0)return;
             var paths=keys.Select(k=>owner.Live[k].Path).ToArray();
             var items=new List<CommandItem>{
@@ -367,7 +411,10 @@ namespace Qige
                     Ui.Item("移出到桌面",()=>owner.Change(m=>m.Move(keys,""))));
                 return;
             }
-            ShellMenus.Show(this,paths,items.ToArray());
+            Action rename=null;
+            if(FileCommands && keys.Length==1 && entry.Kind!=Kind.System)
+                rename=()=>{if(owner.Live.TryGetValue(entry.Key,out var current))BeginFileRename(current);};
+            ShellMenus.Show(this,paths,items.ToArray(),anchor:anchor,rename:rename,invoked:MenuInvoked);
         }
 
         static Brush BoxBrush(Box box)

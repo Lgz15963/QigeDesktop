@@ -70,3 +70,17 @@ $notes=@(
 )
 [IO.File]::WriteAllLines("$out\notes.md",[string[]]$notes,[Text.UTF8Encoding]::new($false))
 Write-Host "发布文件校验通过 $out"
+
+# Remove only this successful build's temporary copy. Leave failed builds for diagnosis.
+$staging=Get-Item -LiteralPath $work -Force
+$expected=[IO.Path]::GetFullPath((Join-Path $root "build\release\$Tag"))
+if($staging.Parent.FullName -ne $expected -or $staging.Name -notmatch '^work-[a-f0-9]{32}$'){
+    throw '临时构建路径异常，跳过清理'
+}
+for($dir=$staging;$dir -and $dir.FullName -ne $root;$dir=$dir.Parent){
+    if($dir.Attributes -band [IO.FileAttributes]::ReparsePoint){throw '临时构建路径含链接，跳过清理'}
+}
+if(!$dir -or (Get-ChildItem -LiteralPath $staging.FullName -Recurse -Force -Attributes ReparsePoint)){
+    throw '临时构建目录不在工程内或含链接，跳过清理'
+}
+Remove-Item -LiteralPath $staging.FullName -Recurse -Force

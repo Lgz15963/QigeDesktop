@@ -187,7 +187,9 @@ namespace Qige
                 return box;
             }
             var startup=Option("开机自动启动",Integration.Startup,"登录 Windows 后启动，沿用上次的启用状态。");
-            var verb=Option("在系统桌面右键添加「新建格子」",Integration.Verb,"Windows 11 下可在「显示更多选项」中找到。");
+            var classic=Option("桌面空白处始终使用经典右键菜单",manager.Data.ClassicDesktopMenu,
+                "默认跟随 Windows。按住 Shift 点右键可使用「栖格桌面整理」。");
+            var verb=Option("在系统桌面右键添加「新建格子」",Integration.Verb,"暂停整理时仍可使用。Windows 11 下可在「显示更多选项」中找到。");
             var apps=Option("一键整理时，将应用放入格子",manager.Data.GroupApps,"关闭时，应用和快捷方式排列在左侧。");
             var accelerated=Option("硬件加速",manager.Data.HardwareAcceleration,"默认关闭以节省内存。拖动不流畅时可开启，重启栖格后生效。");
             body.Children.Add(new Separator{Margin=new Thickness(0,7,0,16)});
@@ -209,12 +211,14 @@ namespace Qige
                     var prior=manager.Data.Monitor;
                     var oldSpacing=manager.Data.Spacing;
                     bool oldRenderer=manager.Data.HardwareAcceleration;
+                    bool oldClassic=manager.Data.ClassicDesktopMenu;
                     try
                     {
                         if((startup.IsChecked==true)!=beforeStartup)Integration.SetStartup(startup.IsChecked==true);
                         if((verb.IsChecked==true)!=beforeVerb)Integration.SetVerb(verb.IsChecked==true);
                         manager.Data.GroupApps=apps.IsChecked==true;manager.Data.Monitor=taskbar.Draft.Copy();
                         manager.Data.HardwareAcceleration=accelerated.IsChecked==true;
+                        manager.Data.ClassicDesktopMenu=classic.IsChecked==true;
                         manager.Data.Spacing=draft;
                         manager.Store.Write(manager.Data);
                     }
@@ -222,6 +226,7 @@ namespace Qige
                     {
                         manager.Data.GroupApps=old;manager.Data.Monitor=prior;
                         manager.Data.HardwareAcceleration=oldRenderer;
+                        manager.Data.ClassicDesktopMenu=oldClassic;
                         manager.Data.Spacing=oldSpacing;
                         try { if(Integration.Startup!=beforeStartup)Integration.SetStartup(beforeStartup);
                             if(Integration.Verb!=beforeVerb)Integration.SetVerb(beforeVerb); }catch(Exception err){Storage.Log(err);}

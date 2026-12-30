@@ -28,6 +28,7 @@ namespace Qige
         [DllImport("user32.dll")]static extern bool DestroyMenu(IntPtr menu);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool InsertMenu(IntPtr menu,uint position,uint flags,IntPtr id,string title);
         [DllImport("user32.dll")]static extern bool DeleteMenu(IntPtr menu,uint position,uint flags);
+        [DllImport("user32.dll")]static extern uint GetMenuState(IntPtr menu,uint id,uint flags);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetMenuString(IntPtr menu,int index,StringBuilder text,int length,int flags);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool SetMenuItemInfo(IntPtr menu,uint position,bool byPosition,ref ItemInfo info);
         [DllImport("gdi32.dll")]static extern bool DeleteObject(IntPtr gdi);
@@ -94,18 +95,31 @@ namespace Qige
             }
             if(root || option.Symbol!=null)SetImage(menu,index,option.Symbol);
         }
-        internal void Add(IntPtr menu,CommandItem[] commands,bool desktop)
+        internal void Add(IntPtr menu,CommandItem[] commands,bool desktop,Func<int,string> verb)
         {
             if(commands==null || commands.Length==0)return;
-            var labels=Titles(menu);
-            int old=desktop && Integration.Verb?Array.IndexOf(labels,Integration.VerbTitle):-1;
-            if(old>=0)DeleteMenu(menu,(uint)old,0x400);
-            int index=old>=0?old:Math.Min(desktop?6:3,GetMenuItemCount(menu));
-            if(desktop && old<0)
+            int count=GetMenuItemCount(menu);
+            int index=Math.Min(desktop?6:3,count);
+            if(desktop)
             {
-                // Prefer a group boundary, independently of the user's shell language and extensions.
-                int boundary=Array.FindIndex(labels,Math.Min(5,labels.Length),x=>x.Length==0);
-                if(boundary>=0)index=boundary;
+                // An owner-drawn extension can have no text and still be a command.
+                for(int i=5;i<count;i++)
+                {
+                    uint state=GetMenuState(menu,(uint)i,0x400);
+                    if(state!=uint.MaxValue && (state&0x800)!=0 && GetSubMenu(menu,i)==IntPtr.Zero){index=i;break;}
+                }
+                if(Integration.Verb)
+                {
+                    var labels=Titles(menu);
+                    for(int i=0;i<labels.Length;i++)
+                    {
+                        if(labels[i]!=Integration.VerbTitle)continue;
+                        int id=ShellMenus.GetMenuItemID(menu,i);
+                        if(id<=0 || id>0x7fff || !string.Equals(verb(id),"QigeDesk.NewBox",StringComparison.OrdinalIgnoreCase))continue;
+                        if(DeleteMenu(menu,(uint)i,0x400))index=i;
+                        break;
+                    }
+                }
             }
             Insert(menu,index,new CommandItem(Label,null,null,commands),true);
         }
