@@ -138,6 +138,7 @@ namespace Qige
                     source.AddHook(hook);
                 }
                 GetCursorPos(out var pos);
+                Native.SetForegroundWindow(source.Handle);
                 int id=TrackPopupMenu(menu,0x102,pos.X,pos.Y,0,source.Handle,IntPtr.Zero);
                 if(extension.Actions.TryGetValue(id,out var run))source.Dispatcher.BeginInvoke(run);
                 else if(id>0 && id<=0x7fff)

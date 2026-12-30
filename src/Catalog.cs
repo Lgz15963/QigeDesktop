@@ -58,6 +58,8 @@ namespace Qige
             "{59031a47-3f72-44a7-89c5-5595fe6b30ee}", "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}",
             "{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}" };
         static readonly string[] Names = {"回收站","此电脑","用户文件","网络","控制面板"};
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern uint GetDriveType(string root);
+        static readonly Dictionary<string,(long ticks,string target)> LinkTargets=new Dictionary<string,(long,string)>(Layout.Keys);
         internal static List<Entry> Scan()
         {
             var result=new List<Entry>();
@@ -65,33 +67,41 @@ namespace Qige
                 for(int i=0;i<Special.Length;++i)
                     if(Convert.ToInt32(prefs?.GetValue(Special[i])??(i==0?0:1))==0)
                         result.Add(new Entry {Key="shell:"+Special[i],Kind=Kind.System,Label=Names[i],Path="shell:::"+Special[i]});
-            foreach(string root in Roots)
+            object shellLink=null;
+            System.Text.StringBuilder pathBuffer=null;
+            try
             {
-                string prefix=Layout.Keys.Equals(root,Personal)?"user:":"public:";
-                try
+                foreach(string root in Roots)
                 {
-                    foreach(string path in Directory.EnumerateFileSystemEntries(root))
+                    string prefix=Layout.Keys.Equals(root,Personal)?"user:":"public:";
+                    try
                     {
-                        try
+                        foreach(var info in new DirectoryInfo(root).EnumerateFileSystemInfos())
                         {
-                            var attributes=File.GetAttributes(path);
-                            if((attributes&FileAttributes.Hidden)!=0)continue;
-                            var folder=(attributes&FileAttributes.Directory)!=0;
-                            var name=Path.GetFileName(path);
-                            if (!folder && name.Equals("desktop.ini",StringComparison.OrdinalIgnoreCase))continue;
-                            if (!folder && Path.GetExtension(name).Equals(".lnk",StringComparison.OrdinalIgnoreCase) && BrokenLocalExe(path)) continue;
-                            var kind=Entry.Classify(path,folder);
-                            string label=!folder && (name.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)||
-                                name.EndsWith(".url",StringComparison.OrdinalIgnoreCase))?Path.GetFileNameWithoutExtension(name):name;
-                            result.Add(new Entry {Key=prefix+name,Label=label,Path=path,Kind=kind});
+                            try
+                            {
+                                var attributes=info.Attributes;
+                                if((attributes&FileAttributes.Hidden)!=0)continue;
+                                var folder=(attributes&FileAttributes.Directory)!=0;
+                                var name=info.Name;
+                                if (!folder && name.Equals("desktop.ini",StringComparison.OrdinalIgnoreCase))continue;
+                                var path=info.FullName;
+                                if (!folder && name.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase) &&
+                                    BrokenLocalExe(path,info.LastWriteTimeUtc.Ticks,ref shellLink,ref pathBuffer)) continue;
+                                var kind=Entry.Classify(path,folder);
+                                string label=!folder && (name.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)||
+                                    name.EndsWith(".url",StringComparison.OrdinalIgnoreCase))?Path.GetFileNameWithoutExtension(name):name;
+                                result.Add(new Entry {Key=prefix+name,Label=label,Path=path,Kind=kind});
+                            }
+                            catch(IOException) {}
+                            catch(UnauthorizedAccessException) {}
                         }
-                        catch(IOException) {}
-                        catch(UnauthorizedAccessException) {}
                     }
+                    catch(IOException e){ Storage.Log(e); }
+                    catch(UnauthorizedAccessException e){ Storage.Log(e); }
                 }
-                catch(IOException e){ Storage.Log(e); }
-                catch(UnauthorizedAccessException e){ Storage.Log(e); }
             }
+            finally { if(shellLink!=null) Marshal.ReleaseComObject(shellLink); }
             return result;
         }
         // Read only the raw link target without resolving, opening or saving the shortcut.
@@ -102,26 +112,38 @@ namespace Qige
             [PreserveSig] int GetPath([Out,MarshalAs(UnmanagedType.LPWStr)]System.Text.StringBuilder path,
                 int length,IntPtr data,uint flags);
         }
-        private static bool BrokenLocalExe(string file)
+        private static bool BrokenLocalExe(string file,long writeTicks,ref object link,ref System.Text.StringBuilder buffer)
         {
-            object link=null;
-            try
+            string target;
+            if(LinkTargets.TryGetValue(file,out var cached) && cached.ticks==writeTicks)
             {
-                link=new ShellLink();
-                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(file,0);
-                var buffer=new System.Text.StringBuilder(1024);
-                if(((IShellLinkW)link).GetPath(buffer,1024,IntPtr.Zero,4)!=0) return false;
-                var target=Environment.ExpandEnvironmentVariables(buffer.ToString());
-                if(target.Length<4 || target[1]!=':' || target[2]!='\\' ||
-                    !target.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))return false;
-                var drive=new DriveInfo(target.Substring(0,3));
-                if(drive.DriveType!=DriveType.Fixed || !drive.IsReady)return false;
-                try { File.GetAttributes(target); }
-                catch(FileNotFoundException){return true;}
-                catch(DirectoryNotFoundException){return true;}
+                target=cached.target;
             }
-            catch(Exception) { } // Packaged apps, shell links and protected targets remain available.
-            finally { if(link!=null) Marshal.ReleaseComObject(link); }
+            else
+            {
+                target=null;
+                try
+                {
+                    if(link==null)link=new ShellLink();
+                    if(buffer==null)buffer=new System.Text.StringBuilder(1024);
+                    else buffer.Clear();
+                    ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(file,0);
+                    if(((IShellLinkW)link).GetPath(buffer,buffer.Capacity,IntPtr.Zero,4)==0)
+                    {
+                        var expanded=Environment.ExpandEnvironmentVariables(buffer.ToString());
+                        if(expanded.Length>=4 && expanded[1]==':' && expanded[2]=='\\' &&
+                            expanded.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))
+                            target=expanded;
+                    }
+                }
+                catch(Exception) { } // Packaged apps, shell links and protected targets remain available.
+                LinkTargets[file]=(writeTicks,target);
+            }
+            if(target==null || GetDriveType(target.Substring(0,3))!=3)return false;
+            try { File.GetAttributes(target); }
+            catch(FileNotFoundException){return true;}
+            catch(DirectoryNotFoundException){return true;}
+            catch(Exception) { }
             return false;
         }
 
@@ -156,8 +178,9 @@ namespace Qige
         {
             var paths=new HashSet<string>(entries.Select(e=>e.Path),Layout.Keys);
             foreach(var old in Icons.Keys.Where(k=>!paths.Contains(k)).ToList()) Icons.Remove(old);
+            foreach(var old in LinkTargets.Keys.Where(k=>!paths.Contains(k)).ToList()) LinkTargets.Remove(old);
         }
-        internal static void RefreshIcons()=>Icons.Clear();
+        internal static void RefreshIcons(){Icons.Clear();LinkTargets.Clear();}
         internal static ImageSource Icon(Entry e)
         {
             if(Icons.TryGetValue(e.Path,out ImageSource cached))return cached;

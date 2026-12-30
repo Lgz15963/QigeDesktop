@@ -77,14 +77,15 @@ namespace Qige
             if(manager.Monitor!=null)
             {
                 manager.Monitor.Sampled+=OnSample;
-                var local=new Sampler();
-                var timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+                DispatcherTimer timer=null;
                 if(!manager.Data.Monitor.Enabled)
                 {
+                    var local=new Sampler();
+                    timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
                     OnSample(local.Read());
                     timer.Tick+=(s,e)=>OnSample(local.Read());timer.Start();
                 }
-                host.Closed+=(s,e)=>{manager.Monitor.Sampled-=OnSample;timer.Stop();};
+                host.Closed+=(s,e)=>{manager.Monitor.Sampled-=OnSample;timer?.Stop();};
             }
         }
         void Toggle(object sender,RoutedEventArgs args)
@@ -92,7 +93,7 @@ namespace Qige
             if(updating)return;
             Draft.Enabled=enabled.IsChecked==true;Sync();
         }
-        void OnSample(MeterReading next){values=next;preview.Update(Draft,values,true);}
+        void OnSample(MeterReading next){values=next;if(Draft.Enabled)preview.Update(Draft,values,true);}
         void Sync()
         {
             updating=true;

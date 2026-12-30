@@ -30,7 +30,7 @@ namespace Qige
         Board desktop;
         Forms.NotifyIcon tray;
         Forms.ToolStripMenuItem trayEnable;
-        EventWaitHandle showEvent,newEvent;
+        RegisteredWaitHandle showWait,newWait;
         internal Manager(Storage store,MonitorArea area,IEnumerable<Entry> sample=null)
         {
             Store=store;Area=area;Demo=sample!=null;
@@ -63,7 +63,9 @@ namespace Qige
 
         internal void Start(bool startup,bool create,EventWaitHandle show,EventWaitHandle add)
         {
-            showEvent=show;newEvent=add;
+            var dispatcher=Dispatcher.CurrentDispatcher;
+            if(show!=null)showWait=ThreadPool.RegisterWaitForSingleObject(show,(s,t)=>{if(!Exiting)dispatcher.BeginInvoke(new Action(()=>{if(!Exiting)Show();}));},null,-1,false);
+            if(add!=null)newWait=ThreadPool.RegisterWaitForSingleObject(add,(s,t)=>{if(!Exiting)dispatcher.BeginInvoke(new Action(()=>{if(!Exiting){if(!Active)Show();Create();}}));},null,-1,false);
             if(!Demo)
             {
                 tray=new Forms.NotifyIcon {Icon=System.Drawing.Icon.ExtractAssociatedIcon(Integration.Exe),Text="栖格桌面",Visible=true};
@@ -109,8 +111,6 @@ namespace Qige
             busy=true;
             try
             {
-                if(showEvent.WaitOne(0))Show();
-                if(newEvent.WaitOne(0)){if(!Active)Show();Create();}
                 if(++ticks%4==0)
                 {
                     var now=await Task.Run(()=>Catalog.TencentRunning());
@@ -216,7 +216,8 @@ namespace Qige
         internal void Create(IEnumerable<string> keys=null,int? x=null,int? y=null,Board source=null)
         {
             var target=source??(Panel?.IsVisible==true && Panel.WindowState!=WindowState.Minimized?Panel.Preview:desktop);
-            target?.EndTitleEdit(true);
+            desktop?.EndTitleEdit(true);
+            Panel?.Preview.EndTitleEdit(true);
             var next=Data.Current.Copy();
             var box=next.Add("新建格子",4,3,x,y);
             if(box==null)
@@ -335,6 +336,8 @@ namespace Qige
         {
             if(Exiting)return;
             Exiting=true;poll.Stop();
+            showWait?.Unregister(null);showWait=null;
+            newWait?.Unregister(null);newWait=null;
             Monitor?.Dispose();
             foreach(var watcher in watchers)watcher.Dispose();
             Detach();

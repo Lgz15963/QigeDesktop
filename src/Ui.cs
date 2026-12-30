@@ -28,9 +28,18 @@ namespace Qige
                 Logo=new IconBitmapDecoder(icon,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames.Last();
             ToolTipService.InitialShowDelayProperty.OverrideMetadata(typeof(FrameworkElement),new FrameworkPropertyMetadata(450));
         }
+        static readonly System.Collections.Generic.Dictionary<string,SolidColorBrush> BrushesCache=
+            new System.Collections.Generic.Dictionary<string,SolidColorBrush>(StringComparer.OrdinalIgnoreCase);
         internal static SolidColorBrush B(string hex)
         {
-            var brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));brush.Freeze();return brush;
+            lock(BrushesCache)
+            {
+                if(BrushesCache.TryGetValue(hex,out var cached))return cached;
+                var brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+                brush.Freeze();
+                BrushesCache[hex]=brush;
+                return brush;
+            }
         }
         internal static TextBlock Text(string text,double size=14,string color=Ink,bool bold=false)
         {
@@ -84,7 +93,10 @@ namespace Qige
             m.IsOpen=true;return m;
         }
         internal static DropShadowEffect Shadow(double radius=4,double depth=1,double opacity=.8)
-            =>new DropShadowEffect{BlurRadius=radius,ShadowDepth=depth,Opacity=opacity,Color=Colors.Black,Direction=270};
+        {
+            var effect=new DropShadowEffect{BlurRadius=radius,ShadowDepth=depth,Opacity=opacity,Color=Colors.Black,Direction=270};
+            effect.Freeze();return effect;
+        }
         internal static Window Dialog(string title,Window owner,int width=408)
         {
             var w=new Window{Title=title,Width=width,Icon=Logo,SizeToContent=SizeToContent.Height,
@@ -125,7 +137,7 @@ namespace Qige
                         var image=new BitmapImage();
                         using(var f=File.OpenRead(file.ToString()))
                         { image.BeginInit();image.DecodePixelWidth=1920;image.CacheOption=BitmapCacheOption.OnLoad;image.StreamSource=f;image.EndInit(); }
-                        image.Freeze();return new ImageBrush(image){Stretch=Stretch.UniformToFill};
+                        image.Freeze();var brush=new ImageBrush(image){Stretch=Stretch.UniformToFill};brush.Freeze();return brush;
                     }
                 }
                 catch { }
@@ -144,7 +156,7 @@ namespace Qige
                 dc.DrawGeometry(B("#274D6D"),null,Geometry.Parse("M0,694 L177,652 380,743 648,782 856,847 1100,736 1355,702 1600,626 V950 H0Z"));
                 dc.DrawGeometry(B("#19384F"),null,Geometry.Parse("M0,765 Q407,850 636,906 T1170,836 L1600,710 V950 H0Z"));
             }
-            art.Freeze();return new DrawingBrush(art){Stretch=Stretch.UniformToFill};
+            art.Freeze();var fallback=new DrawingBrush(art){Stretch=Stretch.UniformToFill};fallback.Freeze();return fallback;
         }
     }
 }

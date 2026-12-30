@@ -23,13 +23,21 @@ namespace Qige
         [DllImport("user32.dll")]static extern IntPtr GetWindow(IntPtr window,uint relation);
         delegate bool EnumChild(IntPtr child,IntPtr param);
         [DllImport("user32.dll")]static extern bool EnumChildWindows(IntPtr parent,EnumChild callback,IntPtr param);
+        static readonly OrCondition ButtonFilter=new OrCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
+            new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit),
+            new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.SplitButton));
         readonly DispatcherTimer timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
         readonly Sampler sampler=new Sampler();
         readonly MeterFace face=new MeterFace();
+        readonly List<Rect> occupied=new List<Rect>();
+        readonly StringBuilder className=new StringBuilder(128);
+        readonly EnumChild collectNative;
         MonitorSettings options;
-        bool busy,disposed,reported;
+        bool busy,disposed,reported,cachedDark=true;
+        volatile bool themeDirty=true;
         HwndSource source;
-        int checkIn;
+        int checkIn,themeTicks;
         IntPtr lastParent,lastForeground;
         Rect lastBounds;
         List<Rect> buttons;
@@ -38,11 +46,17 @@ namespace Qige
         internal MeterReading Latest {get;private set;}
         internal event Action<MeterReading> Sampled;
 
-        internal TaskbarMonitor(){timer.Tick+=Poll;}
+        internal TaskbarMonitor()
+        {
+            timer.Tick+=Poll;
+            collectNative=CollectNativeArea;
+            SystemEvents.UserPreferenceChanged+=OnPreferenceChanged;
+        }
+        void OnPreferenceChanged(object sender,UserPreferenceChangedEventArgs e)=>themeDirty=true;
         internal void Configure(MonitorSettings settings)
         {
-            options=settings.Copy();checkIn=0;buttons=null;
-            if(!options.Enabled){timer.Stop();Detach();return;}
+            options=settings.Copy();checkIn=0;
+            if(!options.Enabled){timer.Stop();buttons=null;Detach();return;}
             // Startup precedes Application.Run. Enter the dispatcher before awaiting a sample,
             // otherwise the first continuation can run on a worker without a WPF context.
             timer.Start();face.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>Poll(null,EventArgs.Empty)));
@@ -53,6 +67,15 @@ namespace Qige
             using(var k=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
                 return Convert.ToInt32(k?.GetValue("SystemUsesLightTheme")??0)==0 || Convert.ToInt32(k?.GetValue("ColorPrevalence")??0)==1;
         }
+        bool ReadDark()
+        {
+            if(themeDirty || ++themeTicks>=30)
+            {
+                themeDirty=false;themeTicks=0;
+                cachedDark=IsDark();
+            }
+            return cachedDark;
+        }
 
         // Windows 11 draws app buttons in XAML. Read their bounds only, outside the WPF UI thread.
         static List<Rect> ReadButtons(IntPtr parent)
@@ -61,13 +84,10 @@ namespace Qige
             try
             {
                 var bar=AutomationElement.FromHandle(parent);
-                var filter=new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
-                    new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit),
-                    new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.SplitButton));
                 var cache=new CacheRequest{AutomationElementMode=AutomationElementMode.None};
                 cache.Add(AutomationElement.BoundingRectangleProperty);
                 using(cache.Activate())
-                    foreach(AutomationElement item in bar.FindAll(TreeScope.Descendants,filter))
+                    foreach(AutomationElement item in bar.FindAll(TreeScope.Descendants,ButtonFilter))
                     {
                         var rect=item.Cached.BoundingRectangle;
                         if(!rect.IsEmpty && rect.Width>1 && rect.Height>1)list.Add(rect);
@@ -76,22 +96,24 @@ namespace Qige
             catch(Exception){ } // Explorer may be rebuilding the taskbar.
             return list;
         }
-        static void AddNativeAreas(IntPtr parent,List<Rect> list)
+        bool CollectNativeArea(IntPtr child,IntPtr unused)
         {
-            var name=new StringBuilder(128);
-            EnumChildWindows(parent,(child,unused)=>{
-                if(!Native.IsWindowVisible(child))return true;
-                GetClassName(child,name,name.Capacity);
-                switch(name.ToString())
-                {
-                    case "TrayNotifyWnd":case "#32770":case "Start":case "TrayDummySearchControl":
-                    case "MSTaskSwWClass":
-                        if(Native.GetWindowRect(child,out var r) && r.R>r.L && r.B>r.T)
-                            list.Add(new Rect(r.L,r.T,r.R-r.L,r.B-r.T));
-                        break;
-                }
-                return true;
-            },IntPtr.Zero);
+            if(!Native.IsWindowVisible(child))return true;
+            className.Clear();
+            GetClassName(child,className,className.Capacity);
+            switch(className.ToString())
+            {
+                case "TrayNotifyWnd":case "#32770":case "Start":case "TrayDummySearchControl":
+                case "MSTaskSwWClass":
+                    if(Native.GetWindowRect(child,out var r) && r.R>r.L && r.B>r.T)
+                        occupied.Add(new Rect(r.L,r.T,r.R-r.L,r.B-r.T));
+                    break;
+            }
+            return true;
+        }
+        void AddNativeAreas(IntPtr parent)
+        {
+            EnumChildWindows(parent,collectNative,IntPtr.Zero);
         }
         internal static Rect Locate(Rect bar,IEnumerable<Rect> blocked,int width,BarSide position)
         {
@@ -134,7 +156,7 @@ namespace Qige
                 bool changed=foreground!=lastForeground;
                 lastForeground=foreground;
                 bool update=buttons==null || changed || --checkIn<=0;
-                var data=await Task.Run(()=>new { Reading=sampler.Read(), Dark=IsDark(), Buttons=update?ReadButtons(parent):null });
+                var data=await Task.Run(()=>new { Reading=sampler.Read(), Dark=ReadDark(), Buttons=update?ReadButtons(parent):null });
                 if(disposed || !options.Enabled || !Native.IsWindow(parent))return;
                 Latest=data.Reading;Sampled?.Invoke(Latest);
                 if(data.Buttons!=null)
@@ -142,8 +164,9 @@ namespace Qige
                     if(data.Buttons.Count>0 || buttons==null)buttons=data.Buttons;
                     checkIn=3;
                 }
-                var occupied=new List<Rect>(buttons??new List<Rect>());
-                AddNativeAreas(parent,occupied);
+                occupied.Clear();
+                if(buttons!=null)occupied.AddRange(buttons);
+                AddNativeAreas(parent);
                 if(occupied.Count==0){Detach();return;}
                 double scale=GetDpiForWindow(parent)/96.0;
                 int width=(int)Math.Ceiling(MeterFace.DesiredWidth(options)*scale);
@@ -203,7 +226,8 @@ namespace Qige
         public void Dispose()
         {
             if(disposed)return;
-            disposed=true;timer.Stop();timer.Tick-=Poll;Detach();
+            disposed=true;SystemEvents.UserPreferenceChanged-=OnPreferenceChanged;
+            timer.Stop();timer.Tick-=Poll;Detach();
         }
     }
 }

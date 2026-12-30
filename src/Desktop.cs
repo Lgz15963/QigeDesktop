@@ -10,12 +10,16 @@ using Microsoft.Win32;
 
 namespace Qige
 {
-    internal struct MonitorArea
+    internal struct MonitorArea : IEquatable<MonitorArea>
     {
         public int X,Y,Width,Height,ScreenWidth,ScreenHeight,Dpi;
         public double DipWidth => Width*96.0/Dpi;
         public double DipHeight => Height*96.0/Dpi;
         public string Label => "主屏   "+ScreenWidth+" × "+ScreenHeight+"   ·   "+Math.Round(Dpi*100.0/96)+"%";
+        public bool Equals(MonitorArea other) => X==other.X && Y==other.Y && Width==other.Width && Height==other.Height &&
+            ScreenWidth==other.ScreenWidth && ScreenHeight==other.ScreenHeight && Dpi==other.Dpi;
+        public override bool Equals(object obj) => obj is MonitorArea other && Equals(other);
+        public override int GetHashCode() => (((X*397^Y)*397^Width)*397^Height)*397^Dpi;
     }
 
     internal static class Native
@@ -52,12 +56,13 @@ namespace Qige
 #if QIGE_TEST
         internal static IntPtr MockList;
 #endif
+        static readonly string[] ShellClasses={"Progman","WorkerW"};
         internal static IntPtr ShellList()
         {
 #if QIGE_TEST
             if(MockList!=IntPtr.Zero)return MockList;
 #endif
-            foreach(string cls in new[]{"Progman","WorkerW"})
+            foreach(string cls in ShellClasses)
             {
                 IntPtr root=IntPtr.Zero;
                 while((root=FindWindowEx(IntPtr.Zero,root,cls,null))!=IntPtr.Zero)

@@ -128,12 +128,14 @@ namespace Qige
         internal void UpdateNetwork(List<Link> links,long now,ref MeterReading sample)
         {
             if(links==null){sample.Upload=sample.Download=-1;return;}
-            bool physical=links.Any(l=>l.Hardware);
+            bool physical=false;
+            for(int i=0;i<links.Count;i++)if(links[i].Hardware){physical=true;break;}
             double seconds=(now-lastTicks)/(double)Stopwatch.Frequency;
             double tx=0,rx=0;
             current.Clear();
-            foreach(var link in links)
+            for(int i=0;i<links.Count;i++)
             {
+                var link=links[i];
                 if(physical && !link.Hardware)continue;
                 current[link.Id]=link;
                 if(seconds<=0 || seconds>15 || !previous.TryGetValue(link.Id,out Link before))continue;

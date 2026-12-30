@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 
 namespace Qige
 {
@@ -17,7 +18,9 @@ namespace Qige
         const string DragFormat="QigeDesktop.Items.v1";
         static readonly string[] Tints={"#0C192B","#133C72","#075647","#54347F","#803532"};
         static readonly string[] TintNames={"墨灰","海蓝","松绿","藤紫","陶红"};
-        static readonly Brush Highlight=Ui.B("#535498FF"), Hover=Ui.B("#2AFFFFFF");
+        static readonly Brush Highlight=Ui.B("#535498FF"), Hover=Ui.B("#2AFFFFFF"), SelectionBorder=Ui.B("#A6C3DAFF"),
+            RubberBorder=Ui.B("#A7D7FF"), RubberFill=Ui.B("#363E8AFF"), GuideBrush=Ui.B("#CD7EDCFF");
+        static readonly DropShadowEffect TileShadow=Ui.Shadow(2.6,1,.96), TitleShadow=Ui.Shadow(2.4,1,.95), HintShadow=Ui.Shadow(3);
         readonly Manager owner;
         readonly Canvas canvas=new Canvas {Background=Brushes.Transparent,ClipToBounds=true};
         readonly Viewbox view;
@@ -26,6 +29,8 @@ namespace Qige
         readonly Dictionary<string,double> scroll=new Dictionary<string,double>();
         readonly Dictionary<string,Func<Point,int?>> targets=new Dictionary<string,Func<Point,int?>>();
         readonly HashSet<string> selection=new HashSet<string>(Layout.Keys);
+        readonly HashSet<string> nextSelection=new HashSet<string>(Layout.Keys);
+        List<(string Key,Rect Bounds)> looseTiles;
         Layout Model=>owner.Data.Current;
         internal bool Interacting=>EditingTitle || cancelTransform!=null || pressed!=null || rubber!=null;
         int page;
@@ -54,6 +59,7 @@ namespace Qige
             PreviewMouseMove+=Motion;
             PreviewMouseLeftButtonUp+=Finish;
             LostMouseCapture+=(s,e)=>{if(!IsMouseCaptured){ClearRubber();EndDrag();}};
+            Unloaded+=(s,e)=>{cancelTransform?.Invoke();ClearRubber();EndDrag();};
             MouseWheel+=(s,e)=>{if(Model.PageCount>1){Page(e.Delta<0?1:-1);e.Handled=true;}};
             KeyDown+=Keys;
             AllowDrop=true;
@@ -94,10 +100,21 @@ namespace Qige
             canvas.Children.Clear();tiles.Clear();
             canvas.Width=m.Columns*CW;canvas.Height=m.Rows*CH;
             if(m.PageCount>1)canvas.Height+=38;
+            var byBox=new Dictionary<string,List<Slot>>(m.Boxes.Count);
             foreach(var slot in m.Slots)
-                if(slot.BoxId=="" && slot.Index/m.Capacity==page && owner.Live.TryGetValue(slot.Key,out var entry))
-                    Put(canvas,Tile(entry,CW-4,CH-4,43,false),m.Column(slot.Index)*CW+2,m.Row(slot.Index)*CH+2);
-            foreach(var box in m.Boxes)DrawBox(box);
+            {
+                if(slot.BoxId=="")
+                {
+                    if(slot.Index/m.Capacity==page && owner.Live.TryGetValue(slot.Key,out var entry))
+                        Put(canvas,Tile(entry,CW-4,CH-4,43,false),m.Column(slot.Index)*CW+2,m.Row(slot.Index)*CH+2);
+                }
+                else
+                {
+                    if(!byBox.TryGetValue(slot.BoxId,out var list))byBox[slot.BoxId]=list=new List<Slot>();
+                    list.Add(slot);
+                }
+            }
+            foreach(var box in m.Boxes)DrawBox(box,byBox.TryGetValue(box.Id,out var list)?list:null);
             selection.IntersectWith(tiles.Keys);
             PaintSelection();
             pager.Children.Clear();
@@ -119,7 +136,7 @@ namespace Qige
             {
                 bool selected=selection.Contains(p.Key);
                 p.Value.Background=selected?Highlight:(p.Value.IsMouseOver?Hover:Brushes.Transparent);
-                p.Value.BorderBrush=selected?Ui.B("#A6C3DAFF"):Brushes.Transparent;
+                p.Value.BorderBrush=selected?SelectionBorder:Brushes.Transparent;
             }
         }
 
@@ -136,7 +153,7 @@ namespace Qige
                 RenderOptions.SetBitmapScalingMode(img,BitmapScalingMode.HighQuality);body.Children.Add(img);
             }
             else body.Children.Add(Ui.Glyph(entry.Kind==Kind.Folder?"\uE8B7":"\uE7C3",size,"White"));
-            var name=Ui.Text(entry.Label,11.2,"White");name.Effect=Ui.Shadow(2.6,1,.96);
+            var name=Ui.Text(entry.Label,11.2,"White");name.Effect=TileShadow;
             name.TextWrapping=list?TextWrapping.NoWrap:TextWrapping.Wrap;
             name.TextAlignment=list?TextAlignment.Left:TextAlignment.Center;
             name.Margin=list?new Thickness(10,0,0,0):new Thickness(0,4,0,0);
@@ -171,13 +188,20 @@ namespace Qige
             Focus();pressed=null;
             if((Keyboard.Modifiers&ModifierKeys.Control)==0)selection.Clear();
             PaintSelection();down=e.GetPosition(canvas);initial=new HashSet<string>(selection,Layout.Keys);
-            rubber=new Border{BorderThickness=new Thickness(1),BorderBrush=Ui.B("#A7D7FF"),Background=Ui.B("#363E8AFF"),IsHitTestVisible=false};
+            looseTiles=new List<(string,Rect)>();
+            foreach(var slot in Model.Slots)
+            {
+                if(slot.BoxId=="" && slot.Index/Model.Capacity==page && tiles.TryGetValue(slot.Key,out var tile))
+                    looseTiles.Add((slot.Key,new Rect(Canvas.GetLeft(tile),Canvas.GetTop(tile),
+                        tile.ActualWidth>0?tile.ActualWidth:tile.Width,tile.ActualHeight>0?tile.ActualHeight:tile.Height)));
+            }
+            rubber=new Border{BorderThickness=new Thickness(1),BorderBrush=RubberBorder,Background=RubberFill,IsHitTestVisible=false};
             Put(canvas,rubber,down.X,down.Y);CaptureMouse();e.Handled=true;
         }
         void ClearRubber()
         {
             if(rubber==null)return;
-            canvas.Children.Remove(rubber);rubber=null;
+            canvas.Children.Remove(rubber);rubber=null;looseTiles=null;
             if(IsMouseCaptured)ReleaseMouseCapture();
         }
         void Finish(object s,MouseButtonEventArgs e)
@@ -221,14 +245,16 @@ namespace Qige
             {
                 var area=new Rect(down,e.GetPosition(canvas));
                 Canvas.SetLeft(rubber,area.Left);Canvas.SetTop(rubber,area.Top);rubber.Width=area.Width;rubber.Height=area.Height;
-                selection.Clear();selection.UnionWith(initial);
-                foreach(var kv in tiles)
+                nextSelection.Clear();nextSelection.UnionWith(initial);
+                if(looseTiles!=null)
+                    for(int i=0;i<looseTiles.Count;i++)
+                        if(area.IntersectsWith(looseTiles[i].Bounds))nextSelection.Add(looseTiles[i].Key);
+                if(!selection.SetEquals(nextSelection))
                 {
-                    if(Model.Find(kv.Key)?.BoxId!="")continue;
-                    var pos=kv.Value.TranslatePoint(new Point(),canvas);
-                    if(area.IntersectsWith(new Rect(pos,kv.Value.RenderSize)))selection.Add(kv.Key);
+                    selection.Clear();selection.UnionWith(nextSelection);
+                    PaintSelection();
                 }
-                PaintSelection();return;
+                return;
             }
             if(pressed==null || (itemDrag==null && (e.GetPosition(this)-down).Length<3))return;
             // Internal drags must also work in a child HwndSource without an OLE drop target.
@@ -285,6 +311,12 @@ namespace Qige
                 int row=Math.Max(0,Math.Min(Model.Rows-1,(int)(p.Y/CH)));
                 to=Model.At(col,row,page);
             }
+            string destId=box?.Id??"";
+            if(to.HasValue && keys.Length==1)
+            {
+                var source=Model.Find(keys[0]);
+                if(source!=null && source.BoxId==destId && source.Index==to.Value && (box==null || !box.Collapsed))return;
+            }
             if(box!=null && to.HasValue)
             {
                 bool occupied=Model.Slots.Any(s=>s.BoxId==box.Id && s.Index==to.Value);
@@ -292,7 +324,7 @@ namespace Qige
                 if(occupied && keys.Any(k=>Model.Find(k)?.BoxId!=box.Id))to=null;
             }
             if(box!=null)scroll.Remove(box.Id);
-            owner.Change(m=>m.Move(keys,box?.Id??"",to));
+            owner.Change(m=>m.Move(keys,destId,to));
         }
 
         internal CommandItem[] BackgroundCommands(Point p)
@@ -332,7 +364,7 @@ namespace Qige
         {
             var c=(Color)ColorConverter.ConvertFromString(Tints[box.Tint]);
             c.A=(byte)(255*box.Opacity/100);
-            return new SolidColorBrush(c);
+            var brush=new SolidColorBrush(c);brush.Freeze();return brush;
         }
         internal sealed class BoxFrame : Border
         {
@@ -378,28 +410,32 @@ namespace Qige
                 manager.Change(m=>m.Reshape(Original,dest.X,dest.Y,dest.W,dest.H));
             }
         }
-        void DrawBox(Box box)
+        void DrawBox(Box box,List<Slot> boxSlots)
         {
             const double header=HeaderHeight;
+            string boxId=box.Id;
             var frame=new BoxFrame(owner,box){Background=BoxBrush(box),BorderBrush=Brushes.Transparent,
                 BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(3),ClipToBounds=true};
             var inner=new Grid();frame.Child=inner;
             var bar=new Grid{Height=header,VerticalAlignment=VerticalAlignment.Top,Background=Brushes.Transparent};
             var title=Ui.Text(box.Title,11.6,"White");
-            title.TextAlignment=TextAlignment.Center;title.Margin=new Thickness(8,0,8,0);title.Effect=Ui.Shadow(2.4,1,.95);
+            title.TextAlignment=TextAlignment.Center;title.Margin=new Thickness(8,0,8,0);title.Effect=TitleShadow;
             frame.Header=bar;
+            int liveCount=0;
+            if(boxSlots!=null)for(int i=0;i<boxSlots.Count;i++)if(owner.Live.ContainsKey(boxSlots[i].Key))liveCount++;
+            title.Text=box.Title;
+            title.ToolTip=box.Title+"  ·  "+liveCount+" 项";
             frame.RefreshTitle=()=>{
                 title.Text=box.Title;
-                title.ToolTip=box.Title+"  ·  "+Model.Slots.Count(i=>i.BoxId==box.Id && owner.Live.ContainsKey(i.Key))+" 项";
+                title.ToolTip=box.Title+"  ·  "+Model.Slots.Count(i=>i.BoxId==boxId && owner.Live.ContainsKey(i.Key))+" 项";
             };
-            frame.RefreshTitle();
             bar.Children.Add(title);
             var left=Ui.Row();left.HorizontalAlignment=HorizontalAlignment.Left;left.Margin=new Thickness(4,0,0,0);
-            left.Append(Ui.Btn("",()=>owner.Change(m=>box.Locked=!box.Locked),box.Locked?"\uE72E":"\uE785","Glass",box.Locked?"解锁位置":"锁定位置"));
+            left.Append(Ui.Btn("",()=>owner.Change(m=>{var b=m.Group(boxId);if(b!=null)b.Locked=!b.Locked;}),box.Locked?"\uE72E":"\uE785","Glass",box.Locked?"解锁位置":"锁定位置"));
             var right=Ui.Row();right.HorizontalAlignment=HorizontalAlignment.Right;right.Margin=new Thickness(0,0,4,0);
-            var style=Ui.Btn("",()=>owner.Change(m=>box.List=!box.List),box.List?"\uE8A9":"\uE8FD","Glass",box.List?"图标视图":"列表视图");
+            var style=Ui.Btn("",()=>owner.Change(m=>{var b=m.Group(boxId);if(b!=null)b.List=!b.List;}),box.List?"\uE8A9":"\uE8FD","Glass",box.List?"图标视图":"列表视图");
             right.Append(style);
-            right.Append(Ui.Btn("",()=>owner.Change(m=>box.Collapsed=!box.Collapsed),box.Collapsed?"\uE70D":"\uE70E","Glass",box.Collapsed?"展开":"折叠"),1);
+            right.Append(Ui.Btn("",()=>owner.Change(m=>{var b=m.Group(boxId);if(b!=null)b.Collapsed=!b.Collapsed;}),box.Collapsed?"\uE70D":"\uE70E","Glass",box.Collapsed?"展开":"折叠"),1);
             right.Append(Ui.Btn("",()=>BoxMenu(box),"\uE712","Glass","格子菜单"),1);
             bar.Children.Add(left);bar.Children.Add(right);
             void Tools(bool hover)
@@ -427,17 +463,18 @@ namespace Qige
                 int across=1,count=0;
                 double tw=1,th=box.List?27:box.Size==36?86:box.Size+46;
                 var icons=new List<Tuple<int,Border>>();
-                foreach(var slot in Model.Slots.Where(sl=>sl.BoxId==box.Id))
-                {
-                    count=Math.Max(count,slot.Index+1);
-                    if(!owner.Live.TryGetValue(slot.Key,out var item))continue;
-                    var tile=Tile(item,80,th-1,box.List?17:box.Size==36?41:box.Size,box.List);
-                    icons.Add(Tuple.Create(slot.Index,tile));content.Children.Add(tile);
-                }
+                if(boxSlots!=null)
+                    foreach(var slot in boxSlots)
+                    {
+                        count=Math.Max(count,slot.Index+1);
+                        if(!owner.Live.TryGetValue(slot.Key,out var item))continue;
+                        var tile=Tile(item,80,th-1,box.List?17:box.Size==36?41:box.Size,box.List);
+                        icons.Add(Tuple.Create(slot.Index,tile));content.Children.Add(tile);
+                    }
                 var hint=Ui.Text("拖入桌面图标",11.5,"#EFFFFFFF");
                 if(count==0)
                 {
-                    hint.Effect=Ui.Shadow(3);hint.TextAlignment=TextAlignment.Center;
+                    hint.Effect=HintShadow;hint.TextAlignment=TextAlignment.Center;
                     hint.IsHitTestVisible=false;content.Children.Add(hint);
                 }
                 // Reposition the existing visuals on every size change. No disk I/O or icon reload in a drag.
@@ -540,7 +577,7 @@ namespace Qige
                 {
                     if(guides.ContainsKey((vertical,value)))return;
                     var line=new Border{Width=vertical?1:canvas.Width,Height=vertical?canvas.Height:1,
-                        Background=Ui.B("#CD7EDCFF"),IsHitTestVisible=false};
+                        Background=GuideBrush,IsHitTestVisible=false};
                     Panel.SetZIndex(line,101);guides.Add((vertical,value),line);
                     Put(canvas,line,vertical?value*CW:0,vertical?0:value*CH);
                 }
@@ -595,22 +632,23 @@ namespace Qige
 
         void BoxMenu(Box box)
         {
+            string boxId=box.Id;
             var colors=Ui.Item("背景颜色");var alpha=Ui.Item("背景不透明度");var sizes=Ui.Item("图标大小");
             for(int i=0;i<Tints.Length;i++)
             {
-                int value=i;colors.Items.Add(Ui.Item(TintNames[i],()=>owner.Change(m=>box.Tint=value),box.Tint==value));
+                int value=i;colors.Items.Add(Ui.Item(TintNames[i],()=>owner.Change(m=>{var b=m.Group(boxId);if(b!=null)b.Tint=value;}),box.Tint==value));
             }
             foreach(int value in new[]{0,5,10,12,15,20,30,40,55,70,85})
-                alpha.Items.Add(Ui.Item(value+"%",()=>owner.Change(m=>box.Opacity=value),box.Opacity==value));
+                alpha.Items.Add(Ui.Item(value+"%",()=>owner.Change(m=>{var b=m.Group(boxId);if(b!=null)b.Opacity=value;}),box.Opacity==value));
             foreach(int value in new[]{28,36,46})
-                sizes.Items.Add(Ui.Item(value==28?"小图标":value==36?"中等图标":"大图标",()=>owner.Change(m=>{box.List=false;box.Size=value;}),!box.List && box.Size==value));
-            var source=Model.Slots.Where(s=>s.BoxId==box.Id && owner.Live.ContainsKey(s.Key))
+                sizes.Items.Add(Ui.Item(value==28?"小图标":value==36?"中等图标":"大图标",()=>owner.Change(m=>{var b=m.Group(boxId);if(b!=null){b.List=false;b.Size=value;}}),!box.List && box.Size==value));
+            var source=Model.Slots.Where(s=>s.BoxId==boxId && owner.Live.ContainsKey(s.Key))
                 .OrderBy(s=>owner.Live[s.Key].Label,StringComparer.CurrentCultureIgnoreCase).Select(s=>s.Key).ToList();
             Ui.Popup(Ui.Item("重命名",()=>BeginRename(box),false,"\uE8AC"),
-                Ui.Item(box.Locked?"解锁位置":"锁定位置",()=>owner.Change(m=>box.Locked=!box.Locked),false,box.Locked?"\uE785":"\uE72E"),
-                Ui.Item(box.Collapsed?"展开":"折叠",()=>owner.Change(m=>box.Collapsed=!box.Collapsed)),null,
-                Ui.Item(box.List?"切换为图标":"切换为列表",()=>owner.Change(m=>box.List=!box.List)),sizes,colors,alpha,
-                Ui.Item("按名称排序",()=>owner.Change(m=>m.Place(source,box.Id))),null,
+                Ui.Item(box.Locked?"解锁位置":"锁定位置",()=>owner.Change(m=>{var b=m.Group(boxId);if(b!=null)b.Locked=!b.Locked;}),false,box.Locked?"\uE785":"\uE72E"),
+                Ui.Item(box.Collapsed?"展开":"折叠",()=>owner.Change(m=>{var b=m.Group(boxId);if(b!=null)b.Collapsed=!b.Collapsed;})),null,
+                Ui.Item(box.List?"切换为图标":"切换为列表",()=>owner.Change(m=>{var b=m.Group(boxId);if(b!=null)b.List=!b.List;})),sizes,colors,alpha,
+                Ui.Item("按名称排序",()=>owner.Change(m=>m.Place(source,boxId))),null,
                 Ui.Item("新建格子",()=>owner.Create(source:this),false,"\uE710"),Ui.Item("解散格子",()=>owner.Dissolve(box)));
         }
     }

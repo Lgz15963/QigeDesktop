@@ -12,18 +12,27 @@ namespace Qige
     {
         public string Key, Label, Path;
         public Kind Kind;
+        static readonly Dictionary<string,Kind> ExtensionKinds=new Dictionary<string,Kind>(StringComparer.OrdinalIgnoreCase)
+        {
+            [".lnk"]=Kind.App,[".url"]=Kind.App,[".exe"]=Kind.App,[".appref-ms"]=Kind.App,[".msc"]=Kind.App,
+            [".bat"]=Kind.App,[".cmd"]=Kind.App,[".com"]=Kind.App,[".pif"]=Kind.App,[".website"]=Kind.App,
+            [".doc"]=Kind.Document,[".docx"]=Kind.Document,[".rtf"]=Kind.Document,[".txt"]=Kind.Document,[".pdf"]=Kind.Document,
+            [".csv"]=Kind.Document,[".md"]=Kind.Document,[".xls"]=Kind.Document,[".xlsx"]=Kind.Document,[".xlsm"]=Kind.Document,
+            [".pptx"]=Kind.Document,[".ppt"]=Kind.Document,[".wps"]=Kind.Document,[".et"]=Kind.Document,[".dps"]=Kind.Document,
+            [".odt"]=Kind.Document,[".ods"]=Kind.Document,[".odp"]=Kind.Document,[".pages"]=Kind.Document,[".epub"]=Kind.Document,
+            [".png"]=Kind.Media,[".bmp"]=Kind.Media,[".jpg"]=Kind.Media,[".jpeg"]=Kind.Media,[".svg"]=Kind.Media,
+            [".gif"]=Kind.Media,[".tif"]=Kind.Media,[".tiff"]=Kind.Media,[".webp"]=Kind.Media,[".heic"]=Kind.Media,
+            [".avif"]=Kind.Media,[".ico"]=Kind.Media,[".mp4"]=Kind.Media,[".mov"]=Kind.Media,[".wmv"]=Kind.Media,
+            [".avi"]=Kind.Media,[".flv"]=Kind.Media,[".mkv"]=Kind.Media,[".webm"]=Kind.Media,[".wav"]=Kind.Media,
+            [".mp3"]=Kind.Media,[".flac"]=Kind.Media,[".m4a"]=Kind.Media,
+            [".rar"]=Kind.Archive,[".zip"]=Kind.Archive,[".7z"]=Kind.Archive,[".tar"]=Kind.Archive,[".gz"]=Kind.Archive,
+            [".bz2"]=Kind.Archive,[".xz"]=Kind.Archive,[".iso"]=Kind.Archive,[".cab"]=Kind.Archive,[".msi"]=Kind.Archive,[".msix"]=Kind.Archive
+        };
         public static Kind Classify(string path, bool folder)
         {
             if (folder) return Kind.Folder;
-            var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
-            if (ext.Length > 1)
-            {
-                if (".lnk|.url|.exe|.appref-ms|.msc|.bat|.cmd|.com|.pif|.website|".Contains(ext+"|")) return Kind.App;
-                if (".doc|.docx|.rtf|.txt|.pdf|.csv|.md|.xls|.xlsx|.xlsm|.pptx|.ppt|.wps|.et|.dps|.odt|.ods|.odp|.pages|.epub|".Contains(ext+"|")) return Kind.Document;
-                if (".png|.bmp|.jpg|.jpeg|.svg|.gif|.tif|.tiff|.webp|.heic|.avif|.ico|.mp4|.mov|.wmv|.avi|.flv|.mkv|.webm|.wav|.mp3|.flac|.m4a|".Contains(ext+"|")) return Kind.Media;
-                if (".rar|.zip|.7z|.tar|.gz|.bz2|.xz|.iso|.cab|.msi|.msix|".Contains(ext+"|")) return Kind.Archive;
-            }
-            return Kind.Other;
+            var ext = System.IO.Path.GetExtension(path);
+            return ext.Length > 1 && ExtensionKinds.TryGetValue(ext, out var kind) ? kind : Kind.Other;
         }
     }
 
@@ -145,13 +154,18 @@ namespace Qige
         {
             var items=keys.Distinct(Keys).Where(k=>Find(k)!=null).ToList();
             if (items.Count==0) return;
+            if (group!="" && Group(group)==null) throw new ArgumentException("找不到格子");
             if (target.HasValue && group=="" && !Clear(target.Value)) target=null;
             if (target.HasValue && items.Count==1)
             {
                 var source=Find(items[0]);
                 var swap=Slots.FirstOrDefault(s=>s.BoxId==group && s.Index==target.Value);
-                if(swap!=null) { swap.BoxId=source.BoxId; swap.Index=source.Index; }
-                source.BoxId=group; source.Index=target.Value;
+                if(swap!=null)
+                {
+                    if(swap.BoxId==source.BoxId) { swap.Index=source.Index; source.Index=target.Value; }
+                    else Place(items,group,group==""?target.Value:0);
+                }
+                else { source.BoxId=group; source.Index=target.Value; }
             }
             else Place(items,group,target??0);
             var dest=Group(group);

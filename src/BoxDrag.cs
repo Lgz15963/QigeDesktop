@@ -16,7 +16,7 @@ namespace Qige
         static double Clamp(double n,double min,double max)=>Math.Max(min,Math.Min(max,n));
 
         static void Axis(ref double begin,ref double end,double delta,bool leading,bool trailing,
-            double minimum,double maximum,IEnumerable<double> guides,double distance)
+            double minimum,double maximum,List<Box> boxes,string ignoreId,bool vertical,double distance)
         {
             if(delta==0 || (!leading&&!trailing))return;
             double shift=delta;
@@ -25,16 +25,26 @@ namespace Qige
             double nearest=distance;
             if(distance>0)
             {
-                foreach(double guide in guides)
+                double b0=begin,e0=end;
+                void Consider(double candidate)
                 {
-                    void Consider(double candidate)
-                    {
-                        double d=Math.Abs(candidate-delta);
-                        if(d>=nearest || candidate<lo || candidate>hi)return;
-                        nearest=d;shift=candidate;
-                    }
-                    if(leading)Consider(guide-begin);
-                    if(trailing)Consider(guide-end);
+                    double d=Math.Abs(candidate-delta);
+                    if(d>=nearest || candidate<lo || candidate>hi)return;
+                    nearest=d;shift=candidate;
+                }
+                void CheckGuide(double guide)
+                {
+                    if(leading)Consider(guide-b0);
+                    if(trailing)Consider(guide-e0);
+                }
+                CheckGuide(0.0);
+                CheckGuide(maximum);
+                for(int i=0;i<boxes.Count;i++)
+                {
+                    var b=boxes[i];
+                    if(b.Id==ignoreId)continue;
+                    CheckGuide(vertical?b.Y:b.X);
+                    CheckGuide(vertical?b.Bottom:b.Right);
                 }
             }
             shift=Clamp(shift,lo,hi);
@@ -46,22 +56,22 @@ namespace Qige
         {
             var box=start.Copy();
             if(start.Locked)return box;
-            var neighbors=layout.Boxes.Where(b=>b.Id!=start.Id).ToArray();
+            var boxes=layout.Boxes;
             double l=start.X,r=start.Right,t=start.Y,bottom=start.Bottom;
             bool move=handle==Edge.Move;
             bool left=(handle&Edge.Left)!=0,right=(handle&Edge.Right)!=0;
             bool top=(handle&Edge.Top)!=0,down=(handle&Edge.Bottom)!=0;
-            var xs=neighbors.SelectMany(b=>new[]{b.X,b.Right}).Concat(new[]{0.0,layout.Columns});
-            var ys=neighbors.SelectMany(b=>new[]{b.Y,b.Bottom}).Concat(new[]{0.0,layout.Rows});
             double cw=layout.CellWidth;
-            Axis(ref l,ref r,dx/cw,move||left,move||right,MinWidth/cw,layout.Columns,xs,snap?Magnet/cw:0);
-            Axis(ref t,ref bottom,dy/CellHeight,move||top,move||down,MinHeight/CellHeight,layout.Rows,ys,snap?Magnet/CellHeight:0);
+            Axis(ref l,ref r,dx/cw,move||left,move||right,MinWidth/cw,layout.Columns,boxes,start.Id,false,snap?Magnet/cw:0);
+            Axis(ref t,ref bottom,dy/CellHeight,move||top,move||down,MinHeight/CellHeight,layout.Rows,boxes,start.Id,true,snap?Magnet/CellHeight:0);
 
             if(!move)
             {
                 // Stop the moving edge at a neighbor, leaving the opposite edge anchored.
-                foreach(var other in neighbors)
+                for(int i=0;i<boxes.Count;i++)
                 {
+                    var other=boxes[i];
+                    if(other.Id==start.Id)continue;
                     if(l>=other.Right-Box.Eps || r<=other.X+Box.Eps || t>=other.Bottom-Box.Eps || bottom<=other.Y+Box.Eps)continue;
                     if(left && start.X>=other.Right-Box.Eps)l=other.Right;
                     else if(right && start.Right<=other.X+Box.Eps)r=other.X;

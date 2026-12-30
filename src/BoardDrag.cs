@@ -35,6 +35,13 @@ namespace Qige
             {
                 pointer.X=p.X+grab.X;pointer.Y=p.Y+grab.Y;
                 var box=board.BoxAt(p);
+                if(box==null && (p.X<0 || p.Y<0 || p.X>=board.canvas.Width || p.Y>=board.Model.Rows*CH))
+                {
+                    if(Outline.Visibility!=Visibility.Collapsed)Outline.Visibility=Visibility.Collapsed;
+                    target=Rect.Empty;
+                    return;
+                }
+                if(Outline.Visibility!=Visibility.Visible)Outline.Visibility=Visibility.Visible;
                 var cw=board.CW;
                 var rect=box==null?
                     new Rect(Math.Floor(p.X/cw)*cw+3,Math.Floor(p.Y/CH)*CH+3,cw-6,CH-6):

@@ -11,11 +11,24 @@ namespace Qige
     {
         static readonly Typeface UiFont=new Typeface("Microsoft YaHei UI");
         static readonly Typeface Numbers=new Typeface(new FontFamily("Segoe UI"),FontStyles.Normal,FontWeights.SemiBold,FontStretches.Normal);
-        static readonly Brush Dim=Ui.B("#4DFFFFFF"),LightTrack=Ui.B("#33051830"),
+        static readonly Brush Dim=Ui.B("#4DFFFFFF"),LightTrack=Ui.B("#33051830"),LightInk=Ui.B("#101E31"),
             Memory=Ui.B("#61ECD3"),CPU=Ui.B("#72BFFF"),LightMemory=Ui.B("#007662"),LightCpu=Ui.B("#0756C9");
+        static Pen FreezePen(Brush brush,double thickness,bool round=false)
+        {
+            var pen=new Pen(brush,thickness);
+            if(round){pen.StartLineCap=PenLineCap.Round;pen.EndLineCap=PenLineCap.Round;}
+            pen.Freeze();return pen;
+        }
+        static readonly Pen TrackDark=FreezePen(Dim,1.65),TrackLight=FreezePen(LightTrack,1.65),
+            CpuDark=FreezePen(CPU,1.65,true),CpuLight=FreezePen(LightCpu,1.65,true),
+            MemDark=FreezePen(Memory,1.65,true),MemLight=FreezePen(LightMemory,1.65,true),
+            ArrowDark=FreezePen(Brushes.White,1.15,true),ArrowLight=FreezePen(LightInk,1.15,true);
         MonitorSettings options=new MonitorSettings();
         MeterReading reading;
-        bool dark=true;
+        Metric c0,c1,c2,c3;
+        int shownCpu=int.MinValue,shownMem=int.MinValue;
+        string shownUp,shownDown;
+        bool dark=true,initialized;
         internal MeterFace()
         {
             SnapsToDevicePixels=true;
@@ -31,9 +44,33 @@ namespace Qige
         }
         internal static double DesiredWidth(MonitorSettings settings)
             =>Column(settings,0)+Column(settings,1)+8;
-        internal void Update(MonitorSettings config,MeterReading values,bool isDark)
+        internal bool Update(MonitorSettings config,MeterReading values,bool isDark)
         {
-            options=config;reading=values;dark=isDark;InvalidateVisual();
+            var cells=config.Cells;
+            bool hasUp=false,hasDown=false,hasCpu=false,hasMem=false;
+            for(int i=0;i<4;i++)
+            {
+                switch(cells[i])
+                {
+                    case Metric.Upload:hasUp=true;break;
+                    case Metric.Download:hasDown=true;break;
+                    case Metric.Cpu:hasCpu=true;break;
+                    case Metric.Memory:hasMem=true;break;
+                }
+            }
+            string upText=hasUp?MeterReading.Rate(values.Upload):null;
+            string downText=hasDown?MeterReading.Rate(values.Download):null;
+            int cpuVal=hasCpu?values.Cpu:int.MinValue;
+            int memVal=hasMem?values.Memory:int.MinValue;
+            if(initialized && dark==isDark && c0==cells[0] && c1==cells[1] && c2==cells[2] && c3==cells[3] &&
+                shownCpu==cpuVal && shownMem==memVal && shownUp==upText && shownDown==downText)
+                return false;
+            initialized=true;
+            c0=cells[0];c1=cells[1];c2=cells[2];c3=cells[3];
+            shownCpu=cpuVal;shownMem=memVal;shownUp=upText;shownDown=downText;
+            options=config;reading=values;dark=isDark;
+            InvalidateVisual();
+            return true;
         }
         protected override void OnRender(DrawingContext dc)
         {
@@ -47,7 +84,9 @@ namespace Qige
             double ppd=VisualTreeHelper.GetDpi(this).PixelsPerDip*factor;
             dc.PushTransform(new TranslateTransform((w-available*factor)/2,(h-row*2*factor)/2));
             dc.PushTransform(new ScaleTransform(factor,factor));
-            Brush ink=dark?Brushes.White:Ui.B("#101E31");
+            Brush ink=dark?Brushes.White:LightInk;
+            Pen trackPen=dark?TrackDark:TrackLight;
+            Pen arrowPen=dark?ArrowDark:ArrowLight;
 
             void Label(string value,double x,double y,double font,double max,bool center=false,bool digits=false)
             {
@@ -60,9 +99,8 @@ namespace Qige
             {
                 var center=new Point(x,y);
                 double radius=Math.Min(10.1,row/2-1.35);
-                Brush accent=dark?(cpu?CPU:Memory):(cpu?LightCpu:LightMemory);
-                var pen=new Pen(accent,1.65){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};
-                dc.DrawEllipse(null,new Pen(dark?Dim:LightTrack,1.65),center,radius,radius);
+                Pen pen=dark?(cpu?CpuDark:MemDark):(cpu?CpuLight:MemLight);
+                dc.DrawEllipse(null,trackPen,center,radius,radius);
                 if(value>=100)dc.DrawEllipse(null,pen,center,radius,radius);
                 else if(value>0)
                 {
@@ -92,12 +130,11 @@ namespace Qige
                     {
                         bool up=metric==Metric.Upload;
                         double x=start+5,sign=up?-1:1;
-                        var pen=new Pen(ink,1.15){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};
                         var tip=new Point(x,y+sign*5);
-                        dc.DrawLine(pen,tip,new Point(x,y-sign*5));
-                        dc.DrawLine(pen,tip,new Point(x-2.8,y+sign*2.3));
-                        dc.DrawLine(pen,tip,new Point(x+2.8,y+sign*2.3));
-                        Label(MeterReading.Rate(up?reading.Upload:reading.Download),start+13,y,12,width-14,false,true);
+                        dc.DrawLine(arrowPen,tip,new Point(x,y-sign*5));
+                        dc.DrawLine(arrowPen,tip,new Point(x-2.8,y+sign*2.3));
+                        dc.DrawLine(arrowPen,tip,new Point(x+2.8,y+sign*2.3));
+                        Label(up?(shownUp??MeterReading.Rate(reading.Upload)):(shownDown??MeterReading.Rate(reading.Download)),start+13,y,12,width-14,false,true);
                     }
                     else
                     {

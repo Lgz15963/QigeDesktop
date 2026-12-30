@@ -1,4 +1,4 @@
-﻿param([switch]$Test, [string]$Compiler)
+﻿param([switch]$Test, [switch]$TestOnly, [string]$Compiler)
 $ErrorActionPreference='Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
@@ -16,13 +16,17 @@ try {
     $options=@('/nologo','/noconfig','/nostdlib+','/langversion:latest','/codepage:65001','/platform:x64','/deterministic','/optimize+','/win32manifest:src\app.manifest','/win32icon:assets\Qige.ico','/resource:assets\Qige.ico,Qige.ico','/resource:src\Theme.xaml,Theme.xaml')
     $options+=@($refs | ForEach-Object { "/reference:$fx\$_.dll" })
     $src=@(Get-ChildItem -LiteralPath src -Filter *.cs | ForEach-Object { $_.FullName })
-    & $Compiler @options /target:winexe /main:Qige.Program /out:dist\QigeDesk.exe @src
-    if($LASTEXITCODE -ne 0){ throw '应用程序编译失败' }
-    if($Test) {
+    if(!$TestOnly) {
+        & $Compiler @options /target:winexe /main:Qige.Program /out:dist\QigeDesk.exe @src
+        if($LASTEXITCODE -ne 0){ throw '应用程序编译失败' }
+    }
+    if($Test -or $TestOnly) {
         & $Compiler @options /define:QIGE_TEST /target:exe /main:Qige.Tests /out:build\Tests.exe @src tests\Tests.cs
         if($LASTEXITCODE -ne 0){ throw '测试编译失败' }
         & '.\build\Tests.exe'
         if($LASTEXITCODE -ne 0){ throw '测试未通过' }
     }
-    Get-Item -LiteralPath 'dist\QigeDesk.exe' | Select-Object FullName,Length,LastWriteTime
+    if(!$TestOnly) {
+        Get-Item -LiteralPath 'dist\QigeDesk.exe' | Select-Object FullName,Length,LastWriteTime
+    }
 } finally { Pop-Location }

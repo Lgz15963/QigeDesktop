@@ -92,7 +92,14 @@ namespace Qige
             try
             {
                 Directory.CreateDirectory(Home);
-                File.AppendAllText(Path.Combine(Home,"errors.log"),DateTime.Now.ToString("s")+" "+error+"\r\n");
+                var log=Path.Combine(Home,"errors.log");
+                if(File.Exists(log) && new FileInfo(log).Length>1024*1024)
+                {
+                    var old=log+".old";
+                    if(File.Exists(old))File.Delete(old);
+                    File.Move(log,old);
+                }
+                File.AppendAllText(log,DateTime.Now.ToString("s")+" "+error+"\r\n");
             }
             catch { }
         }

@@ -69,12 +69,11 @@ namespace Qige
             var area=new Grid{Margin=new Thickness(20,16,20,0)};
             var bezel=new Border{Background=Ui.B("#182440"),CornerRadius=new CornerRadius(11),Child=stage,Effect=Ui.Shadow(13,3,.16)};
             area.Children.Add(bezel);root.Children.Add(area);
-            area.SizeChanged+=(s,e)=>{
-                double ratio=(double)owner.Area.Width/owner.Area.Height;
-                bezel.Width=Math.Max(1,Math.Min(area.ActualWidth,area.ActualHeight*ratio));
-                bezel.Height=Math.Max(1,bezel.Width/ratio);
+            area.SizeChanged+=(s,e)=>FitMonitor();
+            stage.SizeChanged+=(s,e)=>{
+                var clip=new RectangleGeometry(new Rect(0,0,stage.ActualWidth,stage.ActualHeight),10,10);
+                clip.Freeze();stage.Clip=clip;
             };
-            stage.SizeChanged+=(s,e)=>stage.Clip=new RectangleGeometry(new Rect(0,0,stage.ActualWidth,stage.ActualHeight),10,10);
             SizeChanged+=(s,e)=>{
                 bool small=ActualWidth<915;
                 badge.Visibility=small?Visibility.Collapsed:Visibility.Visible;
