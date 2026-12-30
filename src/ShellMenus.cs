@@ -67,7 +67,6 @@ namespace Qige
         [DllImport("user32.dll")]internal static extern int GetMenuItemID(IntPtr menu,int index);
         [DllImport("user32.dll")]static extern uint GetMenuState(IntPtr menu,uint id,uint flags);
         [DllImport("user32.dll")]static extern bool GetCursorPos(out Native.Point point);
-        [DllImport("user32.dll")]static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr w,IntPtr l);
         [DllImport("user32.dll")]static extern int TrackPopupMenu(IntPtr menu,int flags,int x,int y,int reserved,IntPtr hwnd,IntPtr rect);
 
         static IContextMenu Context(IntPtr hwnd,string[] files)
@@ -237,23 +236,21 @@ namespace Qige
                 if(handler!=null)Marshal.ReleaseComObject(handler);
             }
         }
-        internal static bool UseExplorer(int build,bool background,bool extended,bool classic)
-            =>build>=22000 && background && !extended && !classic;
+        internal static bool UseExplorer(int build,bool desktop,bool extended,bool classic)
+            =>build>=22000 && desktop && !extended && !classic;
 
         internal static IntPtr ScreenPoint(Native.Point point)
             =>new IntPtr((point.X&0xffff)|(point.Y<<16));
 
-        // Let Explorer host its own Win11 menu. This is only valid on the actual
-        // desktop background. The hidden list cannot hit-test our rearranged tiles.
-        internal static bool TryBackground(IntPtr board,Native.Point point)
+        internal static IntPtr DesktopList(IntPtr board,Native.Point point)
         {
             var list=Native.ShellList();
-            if(list==IntPtr.Zero || Native.VisibleStyle(list) || !Native.IsWindow(board))return false;
+            if(list==IntPtr.Zero || Native.VisibleStyle(list) || !Native.IsWindow(board))return IntPtr.Zero;
             var view=Native.GetParent(list);
-            if(view==IntPtr.Zero || Native.GetParent(board)!=view || !Native.IsWindowVisible(view))return false;
-            if(!Native.GetWindowRect(board,out var r) || point.X<r.L || point.Y<r.T || point.X>=r.R || point.Y>=r.B)return false;
-            if(point.X<short.MinValue || point.X>short.MaxValue || point.Y<short.MinValue || point.Y>short.MaxValue)return false;
-            return PostMessage(view,0x7b,view,ScreenPoint(point)); // WM_CONTEXTMENU
+            if(view==IntPtr.Zero || Native.GetParent(board)!=view || !Native.IsWindowVisible(view))return IntPtr.Zero;
+            if(!Native.GetWindowRect(board,out var r) || point.X<r.L || point.Y<r.T || point.X>=r.R || point.Y>=r.B)return IntPtr.Zero;
+            if(point.X<short.MinValue || point.X>short.MaxValue || point.Y<short.MinValue || point.Y>short.MaxValue)return IntPtr.Zero;
+            return list;
         }
         internal static void Show(FrameworkElement source,string[] paths,CommandItem[] options,
             bool followDesktop=false,Native.Point? anchor=null,Action rename=null,Action<string,ModifierKeys> invoked=null)
@@ -264,10 +261,11 @@ namespace Qige
                 if(!(PresentationSource.FromVisual(source) is HwndSource host) || host.IsDisposed)return;
                 try
                 {
-                    if(followDesktop && anchor.HasValue &&
-                        UseExplorer(Environment.OSVersion.Version.Build,paths.Length==0,more,Integration.ClassicOverride()) &&
-                        TryBackground(host.Handle,anchor.Value))return;
+                    if(followDesktop && anchor.HasValue && source is Board board &&
+                        UseExplorer(Environment.OSVersion.Version.Build,board.IsDesktop,more,Integration.ClassicOverride()) &&
+                        board.TryNativeMenu(host,paths,anchor.Value,options,rename))return;
                     Populate(host,paths,true,options,null,more,anchor,rename,invoked);
+                    if(followDesktop && source is Board current)current.RefreshExplorerView();
                 }
                 catch(COMException ex) when(ex.ErrorCode==unchecked((int)0x800704C7) || ex.ErrorCode==unchecked((int)0x80004004)){}
                 catch(Exception e){MessageBox.Show("无法打开 Windows 菜单。\n"+e.Message,"栖格桌面");}

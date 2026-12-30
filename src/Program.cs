@@ -10,7 +10,7 @@ using System.Windows;
 [assembly:AssemblyTitle("栖格桌面")]
 [assembly:AssemblyProduct("栖格桌面")]
 [assembly:AssemblyDescription("主屏桌面管理与布局还原")]
-[assembly:AssemblyVersion("1.2.3.0")]
+[assembly:AssemblyVersion("1.2.4.0")]
 [assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace Qige
@@ -49,6 +49,7 @@ namespace Qige
         internal static int Main(string[] args)
         {
             if(args.FirstOrDefault()=="--guard")return Rescue.Watch(args);
+            if(args.FirstOrDefault()=="--more")return MoreMenu.Forward(args)?0:1;
             bool demo=args.Contains("--demo");
             string id=@"Local\QigeDesk_v1"+(demo?"_demo":"");
             using(var show=new EventWaitHandle(false,EventResetMode.AutoReset,id+"_show"))

@@ -81,7 +81,7 @@ namespace Qige
                 if(Outline.Visibility!=Visibility.Visible)Outline.Visibility=Visibility.Visible;
                 var cw=board.CW;
                 if(folder!=null)rect=board.TargetBounds(folder);
-                else if(box==null)rect.Inflate(-3,-3);
+                else if(box==null){rect=board.DragCell(rect,p);rect.Inflate(-3,-3);}
                 else rect=new Rect(box.X*cw+BoxDrag.Gap/2,box.Y*CH+BoxDrag.Gap/2,box.W*cw-BoxDrag.Gap,
                              box.Collapsed?HeaderHeight+2:box.H*CH-BoxDrag.Gap);
                 if(rect==target)return;

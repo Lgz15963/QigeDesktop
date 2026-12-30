@@ -13,8 +13,9 @@ namespace Qige
         internal readonly Action Click;
         internal readonly string Symbol;
         internal readonly CommandItem[] Children;
-        internal CommandItem(string title,Action click,string symbol=null,CommandItem[] children=null)
-        {Title=title;Click=click;Symbol=symbol;Children=children;}
+        internal readonly int NativeId;
+        internal CommandItem(string title,Action click,string symbol=null,CommandItem[] children=null,int nativeId=-1)
+        {Title=title;Click=click;Symbol=symbol;Children=children;NativeId=nativeId;}
     }
 
     // Supplement Explorer's HMENU in place. Preserve Shell command IDs and release every bitmap

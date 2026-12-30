@@ -181,12 +181,13 @@ namespace Qige
                         if(WaitHandle.WaitAny(new WaitHandle[]{stop,exited})==0)return 0;
                     }
                     RestoreList(list,shellPid);
+                    MoreMenu.ClearAbandoned(host.Id);
                 }
                 return 0;
             }
             catch {return 3;}
         }
-        static bool IconsHiddenByChoice()
+        internal static bool IconsHiddenByChoice()
         {
 #if QIGE_TEST
             return Native.MockHideIcons;

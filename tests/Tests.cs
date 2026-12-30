@@ -37,10 +37,52 @@ namespace Qige
                     Check(Integration.IsEmptyServer(key) && (string)key.GetValue("")=="","explicit empty override ignored or edited");
                 }
                 Check(ShellMenus.UseExplorer(22000,true,false,false) && ShellMenus.UseExplorer(26300,true,false,false),
-                    "stock Windows 11 must delegate background clicks");
+                    "stock Windows 11 must delegate board menus");
                 Check(!ShellMenus.UseExplorer(19045,true,false,false) && !ShellMenus.UseExplorer(26300,true,false,true) &&
                     !ShellMenus.UseExplorer(26300,false,false,false) && !ShellMenus.UseExplorer(26300,true,true,false),
-                    "classic, file and extended menus must use shell verbs");
+                    "classic, preview and extended menus must use shell verbs");
+                Check(!MoreMenu.Forward(new[]{"--more","1","10"}) && !MoreMenu.Forward(new[]{"--more","0","0"}) &&
+                    !MoreMenu.Forward(new[]{"--more","0"}),"malformed menu command accepted");
+                var actions=new[]{new CommandItem("新建格子",()=>{},nativeId:0),null,
+                    new CommandItem("设置中心",()=>{},nativeId:4)};
+                var branch=MoreMenu.BackgroundPath+@"\"+MoreMenu.Name;
+                using(var a=MoreMenu.Register(12,Array.Empty<string>(),actions))
+                {
+                    Check(a!=null,"unable to register isolated classic submenu");
+                    using(var root=Registry.CurrentUser.OpenSubKey(branch))
+                    using(var cmd=root.OpenSubKey(@"shell\Qige4\command"))
+                        Check((string)root.GetValue("MUIVerb")==NativeMenu.Label && (string)root.GetValue("SubCommands")=="" &&
+                            (string)cmd.GetValue("")=="\""+Integration.Exe+"\" --more 12 4","classic menu must address only the selected command");
+                    using(var next=MoreMenu.Register(13,Array.Empty<string>(),actions))
+                    {
+                        a.Dispose();
+                        using(var cmd=Registry.CurrentUser.OpenSubKey(branch+@"\shell\Qige0\command"))
+                            Check(((string)cmd.GetValue("")).EndsWith("--more 13 0"),"old session removed a new menu");
+                    }
+                }
+                Check(Registry.CurrentUser.OpenSubKey(branch)==null,"desktop menu leaked after dismissal");
+                using(var a=MoreMenu.Register(16,Array.Empty<string>(),actions))
+                using(var process=Process.GetCurrentProcess())
+                {
+                    MoreMenu.ClearAbandoned(process.Id+1);
+                    using(var key=Registry.CurrentUser.OpenSubKey(branch))Check(key!=null,"unrelated guard removed a menu");
+                    MoreMenu.ClearAbandoned(process.Id);
+                    Check(Registry.CurrentUser.OpenSubKey(branch)==null,"abandoned menu remained registered");
+                }
+                var paths=new[]{@"D:\Desktop\文件 A.txt",@"C:\Users\Public\Desktop\B.lnk"};
+                using(var a=MoreMenu.Register(14,paths,actions))
+                using(var root=Registry.CurrentUser.OpenSubKey(MoreMenu.ItemsPath+@"\"+MoreMenu.Name))
+                {
+                    string filter=(string)root.GetValue("AppliesTo");
+                    Check(paths.All(p=>filter.Contains("System.ParsingPath:=\""+p+"\"")) &&
+                        (string)root.GetValue("MultiSelectModel")=="Player","unrelated files must not get a desktop verb");
+                }
+                Check(MoreMenu.Register(15,new[]{"shell:::{645FF040-5081-101B-9F08-00AA002F954E}"},actions)==null &&
+                    Registry.CurrentUser.OpenSubKey(MoreMenu.ItemsPath+@"\"+MoreMenu.Name)==null,"file menu escaped its selection");
+                var mods=ModifierKeys.Control|ModifierKeys.Shift;
+                Check(Board.IconShortcut(Key.D2,mods)==96 && Board.IconShortcut(Key.D3,mods)==48 &&
+                    Board.IconShortcut(Key.D4,mods)==32 && Board.IconShortcut(Key.D4,ModifierKeys.Shift)==0 &&
+                    Board.IconShortcut(Key.Delete,mods)==0,"Explorer view shortcuts");
                 var packed=ShellMenus.ScreenPoint(new Native.Point{X=-1782,Y=-31}).ToInt32();
                 Check((short)packed==-1782 && (short)(packed>>16)==-31,"signed desktop screen coordinates");
                 Integration.SetStartup(true);Integration.SetVerb(true);
@@ -181,7 +223,15 @@ namespace Qige
             data.Monitor.Select(1,Metric.Empty);
             data.Monitor.Position=BarSide.Center;
             data.Monitor.Enabled=false;
-            original.Dissolve(docs);store.Write(data);
+            original.Dissolve(docs);
+            var previous=File.ReadAllText(store.FileName);
+            using(var reader=File.Open(store.FileName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite))
+            {
+                var release=new Thread(()=>{Thread.Sleep(70);reader.Dispose();});
+                release.Start();
+                try {store.Write(data);} finally {release.Join();}
+            }
+            Check(File.ReadAllText(store.FileName+".bak")==previous,"concurrent reader broke atomic layout backup");
             data=store.Load();Check(snapshot==Json(data.History[0].Layout),"saved layout unexpectedly mutated");
             Check(data.HardwareAcceleration,"rendering preference not persisted");
             Check(data.Spacing.Resolve(system)==new Size(132,147),"independent spacing not persisted");
@@ -733,7 +783,7 @@ namespace Qige
                         }
                         Check(board.FileTarget(Center(group))==group && board.FileTarget(Center(folder))==folder &&
                             board.FileTarget(Center(a))==null && board.FileTarget(Center(bin))==bin,"real folder and bin hit test");
-                        Check(!ShellMenus.TryBackground(child.Handle,new Native.Point()),"a preview must never forward a click to Explorer");
+                        Check(ShellMenus.DesktopList(child.Handle,new Native.Point())==IntPtr.Zero,"a preview must never forward a click to Explorer");
                         Check(ShellMenus.Populate(child,new[]{edit.Path},false,rename:()=>{},inspect:(menu,verb)=>{
                             var verbsByPosition=Enumerable.Range(0,NativeMenu.GetMenuItemCount(menu))
                                 .Select(i=>verb(ShellMenus.GetMenuItemID(menu,i))).ToArray();
@@ -742,6 +792,48 @@ namespace Qige
                         Check(ShellMenus.Populate(child,new[]{a.Path,b.Path},false,extendedVerbs:true)>0,"multiple selection extended menu");
                         Check(ShellMenus.Populate(child,new[]{bin.Path},false)>0,"recycle bin menu unavailable");
                         Check(Json(model)==baseline && File.Exists(edit.Path),"building shell menus changed files or positions");
+                        Check(board.BackgroundCommands(new Point()).Where(i=>i!=null).Select(i=>i.NativeId)
+                            .SequenceEqual(Enumerable.Range(0,6)),"missing or ambiguous More options command");
+                        var first=Center(a);
+                        double SizeOf(Entry entry)=>Walk<Image>(Walk<Border>(board).Single(t=>t.Tag==entry)).First().Width;
+                        void View(int size=48,bool align=true,bool auto=false,bool hidden=false,string[] order=null)
+                        {
+                            manager.ApplyExplorerView(new ExplorerLayout.ViewState{Size=size,Align=align,Auto=auto,Hidden=hidden},order);
+                            board.Draw();Pump();
+                        }
+                        var normal=SizeOf(a);var normalGroup=SizeOf(copy);
+                        View(32);
+                        Check(SizeOf(a)<normal && SizeOf(copy)<normalGroup,"small icon setting ignored");
+                        View(96);
+                        Check(SizeOf(a)>normal && SizeOf(copy)>normalGroup,"large icon setting ignored");
+                        View(hidden:true);
+                        Check(!Walk<Border>(board).Any(t=>t.Tag is Entry) && !Walk<Board.BoxFrame>(board).Any(),
+                            "hidden desktop leaked groups or icons");
+                        View();
+                        Check(SizeOf(a)==normal && Center(a)==first && Json(model)==baseline,"show and resize must keep all positions");
+                        var temp=manager.Data.Current=model.Copy();
+                        View(align:false);
+                        var point=first+new Vector(12,16);
+                        board.MoveAt(new[]{a.Key},point);board.Draw();Pump();
+                        Check((Center(a)-point).Length<1 && temp.Find(a.Key).OffsetX>0 && temp.Copy().Find(a.Key).OffsetY>0,
+                            "unsnapped movement did not follow the pointer");
+                        View();
+                        Check(Center(a)==first,"grid alignment failed to snap");
+                        temp.Place(new[]{a.Key},"",7);temp.Place(new[]{"uninstalled"},"",0);
+                        manager.ApplyExplorerView(new ExplorerLayout.ViewState{Auto=true},allowArrange:false);
+                        Check(temp.Find(a.Key).Index==7,"restoring a desktop host must not trigger auto arrange");
+                        View();
+                        View(auto:true);
+                        Check(temp.Find("uninstalled").Index==0 && temp.Find(a.Key).Index==5 && temp.Find(b.Key).Index==1 &&
+                            temp.Find(copy.Key).BoxId==box.Id && temp.Find(copy.Key).Index==1 && Json(temp.Boxes)==Json(model.Boxes),
+                            "auto arrange must preserve groups and missing shortcuts");
+                        View(auto:true,order:new[]{a.Path,b.Path});
+                        Check(temp.Find(a.Key).Index==1 && temp.Find(b.Key).Index==2 && temp.Find("uninstalled").Index==0,
+                            "Explorer sort order lost");
+                        manager.Undo();
+                        Check(manager.Data.Current.Find(a.Key).Index==5,"arrange must be undoable");
+                        manager.Data.Current=model;View();
+                        Console.WriteLine("PASS  native view sizes, visibility, snap, auto-arrange, sort, missing slots and undo");
                         var drag=new Board.ItemDrag(board,Ui.Logo,32,new Vector(-10,-10));
                         drag.Move(Center(group));Pump();
                         Check(drag.Outline.Width<120 && Walk<TextBlock>(board).Any(t=>t.Text=="移动到 "+group.Label),

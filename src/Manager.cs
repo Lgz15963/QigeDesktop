@@ -17,6 +17,10 @@ namespace Qige
         internal Dictionary<string,Entry> Live;
         internal MonitorArea Area;
         internal IconSpacing SystemSpacing;
+        internal ExplorerLayout.ViewState View=new ExplorerLayout.ViewState();
+        IntPtr viewList;
+        DateTime shellActionUntil;
+        string[] shellSelection;
         internal Size Pitch=>Data.Spacing.Resolve(SystemSpacing);
         internal bool Active=>host?.Attached==true;
         internal bool Conflict,Demo,Exiting;
@@ -40,7 +44,12 @@ namespace Qige
         internal Manager(Storage store,MonitorArea area,IEnumerable<Entry> sample=null)
         {
             Store=store;Area=area;Demo=sample!=null;
-            SystemSpacing=ExplorerLayout.ReadSpacing()??IconSpacing.Fallback(area.Dpi);
+            if(!Demo)
+            {
+                var initial=ExplorerLayout.ReadView();
+                if(initial!=null){View=initial;viewList=Native.ShellList();}
+            }
+            SystemSpacing=View.Spacing??IconSpacing.Fallback(area.Dpi);
             Conflict=!Demo && Catalog.TencentRunning();
             Data=Demo?null:store.Load();
             Live=(sample??Catalog.Scan()).ToDictionary(e=>e.Key,Layout.Keys);
@@ -112,6 +121,11 @@ namespace Qige
         }
 
         internal void QueueRefresh()=>Interlocked.Exchange(ref dirty,1);
+        internal void ExpectShellAction(string[] paths)
+        {
+            shellSelection=paths;
+            shellActionUntil=DateTime.UtcNow.AddSeconds(3);
+        }
         internal void RefreshAfterFileAction()
         {
             if(Exiting || Demo || !Active)return;
@@ -180,6 +194,7 @@ namespace Qige
                 try{current=Native.Main();}catch(InvalidOperationException){return;}
                 if(!Area.Equals(current))
                 {
+                    viewList=IntPtr.Zero;
                     refreshForDpi|=current.Dpi!=Area.Dpi;
                     refreshForArea=true;
                     Area=current;Panel?.FitMonitor();Panel?.UpdateStatus();
@@ -193,6 +208,7 @@ namespace Qige
                 }
                 if(!Data.Enabled || Conflict)return;
                 if(host==null) {if(ticks%4==0)Attach(false);return;}
+                if(ticks%5==0 && !Interacting)RefreshExplorerView();
                 try {host.Sync(Area);failedSync=0;}
                 catch(Exception ex)
                 {
@@ -212,6 +228,14 @@ namespace Qige
             var next=Catalog.Scan().ToDictionary(e=>e.Key,Layout.Keys);
             bool relabeled=ApplyRenames(next);
             bool changed=next.Count!=Live.Count || next.Any(p=>!Live.TryGetValue(p.Key,out var old) || old.Label!=p.Value.Label || old.Kind!=p.Value.Kind);
+            if(shellSelection!=null && (changed || DateTime.UtcNow>=shellActionUntil))
+            {
+                if(changed && DateTime.UtcNow<shellActionUntil &&
+                    (shellSelection.Length==0 ? next.Count>Live.Count :
+                     Live.Any(p=>!next.ContainsKey(p.Key) && shellSelection.Contains(p.Value.Path,Layout.Keys))))
+                    FileUndoPending=true;
+                shellSelection=null;
+            }
             if(force)Catalog.RefreshIcons();
             bool spacingChanged=(force || ticks%90==0) && ReadSpacing();
             if(!changed && !force && !spacingChanged)return;
@@ -233,6 +257,45 @@ namespace Qige
             SystemSpacing=ExplorerLayout.ReadSpacing()??(reset?IconSpacing.Fallback(Area.Dpi):SystemSpacing);
             return Pitch!=old;
         }
+        internal void RefreshExplorerView()
+        {
+            if(Demo || Exiting || Interacting)return;
+            var list=Native.ShellList();
+            if(list==IntPtr.Zero)return;
+            var next=ExplorerLayout.ReadView();
+            if(next==null || Native.ShellList()!=list)return;
+            // The first state after a display change or an Explorer restart is
+            // a baseline, not an instruction to reorganize a saved desktop.
+            bool same=list==viewList;
+            viewList=list;
+            string[] sorted=null;
+            if(same && next.Sort!=null && next.Sort!=View.Sort)
+            {
+                try {sorted=ExplorerLayout.OrderedPaths();}
+                catch(Exception ex) when(ex is System.Runtime.InteropServices.COMException ||
+                    ex is System.Runtime.InteropServices.InvalidComObjectException || ex is InvalidCastException){return;}
+            }
+            ApplyExplorerView(next,sorted,same);
+        }
+        internal void ApplyExplorerView(ExplorerLayout.ViewState next,string[] sorted=null,bool allowArrange=true)
+        {
+            var old=View;
+            var pitch=Pitch;
+            View=next;SystemSpacing=next.Spacing??SystemSpacing;
+            bool arrange=!old.Auto && next.Auto;
+            if(allowArrange && (arrange || sorted!=null))
+            {
+                var order=new Dictionary<string,int>(Layout.Keys);
+                if(sorted!=null)for(int i=0;i<sorted.Length;i++)order[sorted[i]]=i;
+                ResetView();
+                Change(m=>m.ArrangeLoose(Live,order));
+            }
+            else if(old.Hidden!=next.Hidden || old.Align!=next.Align || old.Auto!=next.Auto ||
+                    old.Size!=next.Size || pitch!=Pitch)
+            {
+                ResetView();Paint();
+            }
+        }
         internal void ApplySpacing()
         {
             ResetView();Paint();
@@ -240,6 +303,9 @@ namespace Qige
         bool Persist()
         {
             if(Demo)return true;
+#if QIGE_TEST
+            Store.Write(Data);return true;
+#else
             try {Store.Write(Data);return true;}
             catch(Exception ex)
             {
@@ -247,9 +313,11 @@ namespace Qige
                 MessageBox.Show("未能保存布局。\n"+ex.Message,"栖格桌面",MessageBoxButton.OK,MessageBoxImage.Warning);
                 return false;
             }
+#endif
         }
         void Remember(Layout before)
         {
+            shellSelection=null;
             FileUndoPending=false;
             undo.Add(before);if(undo.Count>32)undo.RemoveAt(0);
         }
@@ -362,6 +430,7 @@ namespace Qige
         }
         void Detach()
         {
+            viewList=IntPtr.Zero;
             host?.Dispose();host=null;desktop=null;
             if(trayEnable!=null)trayEnable.Text="启用桌面";
             Panel?.UpdateStatus();

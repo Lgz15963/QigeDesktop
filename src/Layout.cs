@@ -66,6 +66,9 @@ namespace Qige
         public string Key { get; set; }
         public string BoxId { get; set; } = "";
         public int Index { get; set; }
+        // Relative offsets for loose icons, only used when Windows grid snapping is off.
+        public double OffsetX { get; set; }
+        public double OffsetY { get; set; }
         public Slot Copy() => (Slot)MemberwiseClone();
     }
 
@@ -121,6 +124,7 @@ namespace Qige
             var used = new HashSet<Tuple<string,int>>();
             foreach (Slot slot in Slots)
                 if (slot==null || string.IsNullOrEmpty(slot.Key) || !keys.Add(slot.Key) || !ids.Contains(slot.BoxId) ||
+                    !(Math.Abs(slot.OffsetX)<=1 && Math.Abs(slot.OffsetY)<=1) ||
                     slot.Index<0 || slot.Index>5000000 || (slot.BoxId=="" && !Clear(slot.Index)) ||
                     !used.Add(Tuple.Create(slot.BoxId,slot.Index))) throw new InvalidDataException("图标位置无效或重复");
         }
@@ -159,10 +163,11 @@ namespace Qige
             if (target.HasValue && items.Count==1)
             {
                 var source=Find(items[0]);
+                source.OffsetX=source.OffsetY=0;
                 var swap=Slots.FirstOrDefault(s=>s.BoxId==group && s.Index==target.Value);
                 if(swap!=null)
                 {
-                    if(swap.BoxId==source.BoxId) { swap.Index=source.Index; source.Index=target.Value; }
+                    if(swap.BoxId==source.BoxId) { swap.Index=source.Index;source.Index=target.Value;swap.OffsetX=swap.OffsetY=0; }
                     else Place(items,group,group==""?target.Value:0);
                 }
                 else { source.BoxId=group; source.Index=target.Value; }
@@ -170,6 +175,14 @@ namespace Qige
             else Place(items,group,target??0);
             var dest=Group(group);
             if(dest!=null) dest.Collapsed=false;
+        }
+        // Keep every group and every absent file pinned. Only repack visible loose items.
+        internal void ArrangeLoose(Dictionary<string,Entry> live,Dictionary<string,int> order=null)
+        {
+            var keys=Slots.Where(s=>s.BoxId=="" && live.ContainsKey(s.Key))
+                .OrderBy(s=>order!=null && order.TryGetValue(live[s.Key].Path,out int i)?i:int.MaxValue)
+                .ThenBy(s=>s.Index).Select(s=>s.Key).ToArray();
+            Place(keys,"");
         }
         private void ReflowCovered()
         {

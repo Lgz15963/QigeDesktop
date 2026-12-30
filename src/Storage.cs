@@ -86,9 +86,24 @@ namespace Qige
                 var bytes=Encoding.UTF8.GetBytes(json);
                 fs.Write(bytes,0,bytes.Length);fs.Flush(true);
             }
-            if (File.Exists(FileName))
-                File.Replace(temp,FileName,FileName+(Recovered?".damaged":".bak"),true);
-            else File.Move(temp,FileName);
+            if (!File.Exists(FileName))File.Move(temp,FileName);
+            else
+            {
+                // A shell reader may briefly deny delete sharing. Retry the same
+                // atomic replacement only when both file names are still intact.
+                string backup=FileName+(Recovered?".damaged":".bak");
+                for(int attempt=0;;attempt++)
+                {
+                    try {File.Replace(temp,FileName,backup,true);break;}
+                    catch(IOException ex)
+                    {
+                        int code=ex.HResult&0xffff;
+                        if(attempt>=4 || (code!=32 && code!=33 && code!=1175) ||
+                            !File.Exists(temp) || !File.Exists(FileName))throw;
+                        System.Threading.Thread.Sleep(20<<attempt);
+                    }
+                }
+            }
             Recovered=false;
         }
         public static void Log(Exception error)

@@ -187,8 +187,8 @@ namespace Qige
                 return box;
             }
             var startup=Option("开机自动启动",Integration.Startup,"登录 Windows 后启动，沿用上次的启用状态。");
-            var classic=Option("桌面空白处始终使用经典右键菜单",manager.Data.ClassicDesktopMenu,
-                "默认跟随 Windows。按住 Shift 点右键可使用「栖格桌面整理」。");
+            var classic=Option("桌面和格子始终使用经典右键菜单",manager.Data.ClassicDesktopMenu,
+                "Windows 11 默认使用短菜单。在「显示更多选项」里找到栖格桌面整理，也可按住 Shift 点右键。");
             var verb=Option("在系统桌面右键添加「新建格子」",Integration.Verb,"暂停整理时仍可使用。Windows 11 下可在「显示更多选项」中找到。");
             var apps=Option("一键整理时，将应用放入格子",manager.Data.GroupApps,"关闭时，应用和快捷方式排列在左侧。");
             var accelerated=Option("硬件加速",manager.Data.HardwareAcceleration,"默认关闭以节省内存。拖动不流畅时可开启，重启栖格后生效。");

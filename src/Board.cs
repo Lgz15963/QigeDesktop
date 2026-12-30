@@ -40,6 +40,8 @@ namespace Qige
         ItemDrag itemDrag;
         Vector iconOffset;
         double iconSize;
+        double IconScale=>Math.Max(.35,Math.Min(4,owner.View.Size/48.0));
+        bool FreePlacement=>!owner.View.Align && !owner.View.Auto;
         HashSet<string> initial;
         internal Board(Manager owner,bool desktop=false)
         {
@@ -53,7 +55,7 @@ namespace Qige
                 HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Bottom,
                 Padding=new Thickness(4,1,4,1),Margin=new Thickness(6),Visibility=Visibility.Collapsed};
             Children.Add(bg);
-            PreviewMouseDown+=(s,e)=>{if(EditingTitle && !titleEditor.IsMouseOver)EndTitleEdit(true);};
+            PreviewMouseDown+=(s,e)=>{CloseNativeMenu();if(EditingTitle && !titleEditor.IsMouseOver)EndTitleEdit(true);};
             MouseRightButtonUp+=(s,e)=>{
                 if(EditingTitle)return;
                 e.Handled=true;
@@ -65,7 +67,11 @@ namespace Qige
             PreviewMouseMove+=Motion;
             PreviewMouseLeftButtonUp+=Finish;
             LostMouseCapture+=(s,e)=>{if(!IsMouseCaptured){ClearRubber();EndDrag();}};
-            Unloaded+=(s,e)=>{cancelTransform?.Invoke();ClearRubber();EndDrag();LeaveFolder();};
+            Unloaded+=(s,e)=>{CloseNativeMenu();cancelTransform?.Invoke();ClearRubber();EndDrag();LeaveFolder();};
+            PreviewMouseWheel+=(s,e)=>{
+                if(Keyboard.Modifiers!=ModifierKeys.Control || !FileCommands || Interacting || e.Delta==0)return;
+                e.Handled=SetDesktopIconSize(Math.Max(16,Math.Min(256,owner.View.Size+Math.Sign(e.Delta)*4)));
+            };
             MouseWheel+=(s,e)=>{if(GridSpacing.PageCount>1){Page(e.Delta<0?1:-1);e.Handled=true;}};
             KeyDown+=Keys;
             AllowDrop=true;
@@ -78,10 +84,21 @@ namespace Qige
             Draw();
         }
 
+        internal static int IconShortcut(Key key,ModifierKeys modifiers)
+            =>modifiers!=(ModifierKeys.Control|ModifierKeys.Shift)?0:
+                key==Key.D2?96:key==Key.D3?48:key==Key.D4?32:0;
+        bool SetDesktopIconSize(int size)
+        {
+            if(!FileCommands || !owner.Active || size==0 || !ExplorerLayout.SetIconSize(size))return false;
+            owner.RefreshExplorerView();
+            return true;
+        }
         void Keys(object sender,KeyEventArgs e)
         {
             if(EditingTitle || fileBusy || outgoing!=null)return;
             var key=e.Key==Key.System?e.SystemKey:e.Key;
+            if(!Interacting && !e.IsRepeat && SetDesktopIconSize(IconShortcut(key,Keyboard.Modifiers)))
+            {e.Handled=true;return;}
             if(FileCommands && !Interacting && ((key==Key.Apps && Keyboard.Modifiers==ModifierKeys.None) ||
                 (key==Key.F10 && Keyboard.Modifiers==ModifierKeys.Shift)))
             {
@@ -117,6 +134,12 @@ namespace Qige
             canvas.Children.Clear();tiles.Clear();
             canvas.Width=m.Columns*CW;canvas.Height=m.Rows*CH;
             GridSpacing=new IconGrid(m,owner.Area,owner.Pitch);
+            if(desktop && owner.View.Hidden)
+            {
+                selection.Clear();pager.Children.Clear();
+                ((FrameworkElement)pager.Parent).Visibility=Visibility.Collapsed;
+                return;
+            }
             page=Math.Max(0,Math.Min(page,GridSpacing.PageCount-1));
             var byBox=new Dictionary<string,List<Slot>>(m.Boxes.Count);
             foreach(var slot in m.Slots)
@@ -124,7 +147,10 @@ namespace Qige
                 if(slot.BoxId=="")
                 {
                     if(GridSpacing.Locate(slot.Index,page,out var r) && owner.Live.TryGetValue(slot.Key,out var entry))
-                        Put(canvas,Tile(entry,r.Width-4,r.Height-4,43,false),r.X+2,r.Y+2);
+                    {
+                        if(FreePlacement)r=OffsetBounds(r,slot.OffsetX,slot.OffsetY);
+                        Put(canvas,Tile(entry,r.Width-4,r.Height-4,43*IconScale,false),r.X+2,r.Y+2);
+                    }
                 }
                 else
                 {
@@ -330,18 +356,35 @@ namespace Qige
             var keys=Dragged(e.Data);
             Relocate(keys,box,to,e.GetPosition(canvas));
         }
+        Rect OffsetBounds(Rect cell,double dx,double dy)
+        {
+            var moved=new Rect(Math.Max(0,Math.Min(canvas.Width-cell.Width,cell.X+dx*cell.Width)),
+                Math.Max(0,Math.Min(canvas.Height-cell.Height,cell.Y+dy*cell.Height)),cell.Width,cell.Height);
+            if(Model.Boxes.Any(b=>moved.Left<b.Right*CW-Box.Eps && moved.Right>b.X*CW+Box.Eps &&
+                moved.Top<b.Bottom*CH-Box.Eps && moved.Bottom>b.Y*CH+Box.Eps))return cell;
+            return moved;
+        }
+        internal Rect DragCell(Rect cell,Point point)
+            =>FreePlacement?OffsetBounds(cell,(point.X-cell.X)/cell.Width-.5,(point.Y-cell.Y)/cell.Height-.5):cell;
         void Relocate(string[] keys,Box box,int? to,Point p)
         {
+            double dx=0,dy=0;
             if(box==null)
             {
-                to=GridSpacing.Hit(p,page,out _);
+                to=GridSpacing.Hit(p,page,out var cell);
                 if(!to.HasValue)return;
+                if(FreePlacement)
+                {
+                    var moved=DragCell(cell,p);
+                    dx=(moved.X-cell.X)/cell.Width;dy=(moved.Y-cell.Y)/cell.Height;
+                }
             }
             string destId=box?.Id??"";
             if(to.HasValue && keys.Length==1)
             {
                 var source=Model.Find(keys[0]);
-                if(source!=null && source.BoxId==destId && source.Index==to.Value && (box==null || !box.Collapsed))return;
+                if(source!=null && source.BoxId==destId && source.Index==to.Value && (box==null || !box.Collapsed) &&
+                    (box!=null || !FreePlacement || (source.OffsetX==dx && source.OffsetY==dy)))return;
             }
             if(box!=null && to.HasValue)
             {
@@ -350,19 +393,29 @@ namespace Qige
                 if(occupied && keys.Any(k=>Model.Find(k)?.BoxId!=box.Id))to=null;
             }
             if(box!=null)scroll.Remove(box.Id);
-            owner.Change(m=>m.Move(keys,destId,to));
+            bool arrange=owner.View.Auto && (box==null || keys.Any(k=>Model.Find(k)?.BoxId==""));
+            owner.Change(m=>{
+                m.Move(keys,destId,to);
+                if(box==null && FreePlacement)
+                    foreach(string key in keys)
+                    {
+                        var slot=m.Find(key);
+                        if(slot!=null && slot.BoxId==""){slot.OffsetX=dx;slot.OffsetY=dy;}
+                    }
+                if(arrange)m.ArrangeLoose(owner.Live);
+            });
         }
 
         internal CommandItem[] BackgroundCommands(Point p)
         {
             int x=Math.Max(1,(int)(p.X/CW)),y=Math.Max(0,(int)(p.Y/CH));
             return new[]{
-                new CommandItem("新建格子",()=>owner.Create(null,x,y,this),"\uE710"),null,
-                new CommandItem("一键桌面整理",owner.Organize,"\uECA5"),
-                new CommandItem("备份布局",owner.SaveAs,"\uE74E"),
-                new CommandItem("还原布局",owner.History,"\uE81C"),null,
-                new CommandItem("设置中心",owner.Settings,"\uE713"),
-                new CommandItem("退出桌面整理",owner.Quit,"\uE7E8")};
+                new CommandItem("新建格子",()=>owner.Create(null,x,y,this),"\uE710",nativeId:0),null,
+                new CommandItem("一键桌面整理",owner.Organize,"\uECA5",nativeId:1),
+                new CommandItem("备份布局",owner.SaveAs,"\uE74E",nativeId:2),
+                new CommandItem("还原布局",owner.History,"\uE81C",nativeId:3),null,
+                new CommandItem("设置中心",owner.Settings,"\uE713",nativeId:4),
+                new CommandItem("退出桌面整理",owner.Quit,"\uE7E8",nativeId:5)};
         }
         void KeyboardMenu()
         {
@@ -400,11 +453,11 @@ namespace Qige
             if(keys.Length==0)return;
             var paths=keys.Select(k=>owner.Live[k].Path).ToArray();
             var items=new List<CommandItem>{
-                new CommandItem("用所选 "+keys.Length+" 项新建格子",()=>owner.Create(keys,source:this),"\uE710")};
+                new CommandItem("用所选 "+keys.Length+" 项新建格子",()=>owner.Create(keys,source:this),"\uE710",nativeId:6)};
             if(Model.Boxes.Count>0)items.Add(new CommandItem("移入格子",null,"\uE8B7",
-                Model.Boxes.Select(box=>new CommandItem(box.Title,()=>owner.Change(m=>m.Move(keys,box.Id),"已移入 "+box.Title))).ToArray()));
-            if(keys.Any(k=>Model.Find(k)?.BoxId!=""))items.Add(new CommandItem("移出到桌面",()=>owner.Change(m=>m.Move(keys,"")),"\uE7F4"));
-            if(entry.Kind!=Kind.System)items.Add(new CommandItem("打开所在位置",()=>Catalog.Locate(entry),"\uE838"));
+                Model.Boxes.Select(box=>new CommandItem(box.Title,()=>owner.Change(m=>m.Move(keys,box.Id),"已移入 "+box.Title))).ToArray(),7));
+            if(keys.Any(k=>Model.Find(k)?.BoxId!=""))items.Add(new CommandItem("移出到桌面",()=>owner.Change(m=>m.Move(keys,"")),"\uE7F4",nativeId:8));
+            if(entry.Kind!=Kind.System)items.Add(new CommandItem("打开所在位置",()=>Catalog.Locate(entry),"\uE838",nativeId:9));
             if(owner.Demo)
             {
                 Ui.Popup(Ui.Item("用所选项新建格子",()=>owner.Create(keys,source:this)),
@@ -414,7 +467,8 @@ namespace Qige
             Action rename=null;
             if(FileCommands && keys.Length==1 && entry.Kind!=Kind.System)
                 rename=()=>{if(owner.Live.TryGetValue(entry.Key,out var current))BeginFileRename(current);};
-            ShellMenus.Show(this,paths,items.ToArray(),anchor:anchor,rename:rename,invoked:MenuInvoked);
+            ShellMenus.Show(this,paths,items.ToArray(),FileCommands && !owner.Data.ClassicDesktopMenu,
+                anchor:anchor,rename:rename,invoked:MenuInvoked);
         }
 
         static Brush BoxBrush(Box box)
@@ -525,7 +579,7 @@ namespace Qige
                     {
                         count=Math.Max(count,slot.Index+1);
                         if(!owner.Live.TryGetValue(slot.Key,out var item))continue;
-                        var tile=Tile(item,box.List?80:GridSpacing.X-1,th-1,box.List?17:box.Size==36?41:box.Size,box.List);
+                        var tile=Tile(item,box.List?80:GridSpacing.X-1,th-1,box.List?17:(box.Size==36?41:box.Size)*IconScale,box.List);
                         icons.Add(Tuple.Create(slot.Index,tile));content.Children.Add(tile);
                     }
                 var hint=Ui.Text("拖入桌面图标",11.5,"#EFFFFFFF");
