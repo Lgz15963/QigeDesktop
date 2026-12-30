@@ -1,6 +1,8 @@
 ﻿# 栖格桌面
 
-栖格桌面把 Windows 桌面图标按用途收进格子。布局只显示在主屏，接入扩展屏时仍沿用原来的分组、顺序和空位。整理过程保留文件的原始路径。
+**[下载 Windows x64 便携包](https://github.com/Lgz15963/QigeDesktop/releases/latest/download/QigeDesktop-win-x64.zip)** · [版本说明](https://github.com/Lgz15963/QigeDesktop/releases/latest) · [MIT 许可证](LICENSE)
+
+栖格桌面（QigeDesktop）把 Windows 桌面图标按用途收进格子。布局只显示在主屏，接入扩展屏时仍沿用原来的分组、顺序和空位。整理过程保留文件的原始路径。
 
 | 功能 | 用法 |
 | --- | --- |
@@ -13,7 +15,7 @@
 
 ## 运行环境
 
-支持 Windows 10 / 11 x64，使用 C#、WPF 和 .NET Framework 4.8。无需安装服务或以管理员身份运行。使用便携包时，解压后双击 `QigeDesk.exe`。从源码运行时，先按文末的构建步骤生成 `dist\QigeDesk.exe`。
+支持 Windows 10 / 11 x64，需要 .NET Framework 4.8。将便携包解压到固定文件夹，双击 `QigeDesk.exe` 即可运行。无需安装服务或以管理员身份运行。从源码运行时，先按文末的构建步骤生成 `dist\QigeDesk.exe`。
 
 ## 第一次使用
 
@@ -73,6 +75,10 @@
 
 移走程序或删除程序前，请先关闭开机启动和系统桌面右键两个选项并保存，再从托盘退出。保留数据目录即可供下次使用。
 
+## 开源许可
+
+栖格桌面采用 [MIT 许可证](LICENSE)。分发软件或其主要部分时，请保留版权声明和许可证全文。
+
 ## 构建与测试
 
 在仓库根目录使用 PowerShell 运行。构建需要 Visual Studio 2022 Build Tools 中的 MSBuild 和 Roslyn，以及 Windows 自带的 .NET Framework 4.8。可用 `-Compiler` 指定 Roslyn 的 `csc.exe` 路径。
@@ -82,7 +88,7 @@
 .\dist\QigeDesk.exe --demo
 ```
 
-- 运行 `.\package.ps1` 可重新构建、测试并在 `dist` 中生成带版本号的便携压缩包。覆盖正在使用的程序前，先从系统托盘退出栖格桌面。
+- 运行 `.\package.ps1` 可重新构建、测试并在 `dist` 中生成带版本号的便携压缩包，内含程序、使用说明、示例图和 `LICENSE`。覆盖正在使用的程序前，先从系统托盘退出栖格桌面。发布到 GitHub Releases 时，附件名使用 `QigeDesktop-win-x64.zip`，以保持页首下载链接有效。
 - `--demo` 使用内置示例图标和背景，不加载真实布局，不能启用桌面。正常使用请直接运行 EXE。
 - 默认测试检查任务栏采样、位置计算、设置读写和预览。要验证实际挂载，可在栖格完全退出后设置 `$env:QIGE_BAR_SMOKE='1'` 再运行测试。它会短暂显示控件，保存控件区域截图到 `build\bar-live.png` 并卸载测试控件。
 - `tests\Tests.cs` 覆盖布局算法、持久化和备份、WPF 操作、右键命令生成、隔离注册表读写、模拟不同显示器偏移以及意外退出恢复。测试只读取真实桌面位置，隐藏与恢复测试使用独立的模拟窗口。实体显示器插拔、实际登录自启动和接管真实桌面需另外验证。

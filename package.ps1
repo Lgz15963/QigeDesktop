@@ -4,7 +4,8 @@ try {
     & '.\build.ps1' -Test
     $doc=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'README.md'))
     $doc=$doc.Substring(0,$doc.IndexOf('## 构建与测试')) -replace '从源码运行时，先按文末的构建步骤生成 .*?。',''
-    $files=@('.\dist\QigeDesk.exe','.\dist\使用说明.md')
+    Copy-Item -LiteralPath '.\LICENSE' -Destination '.\dist\LICENSE' -Force
+    $files=@('.\dist\QigeDesk.exe','.\dist\使用说明.md','.\dist\LICENSE')
     $samples=[ordered]@{'preview.png'='预览.png';'monitor-settings.png'='任务栏设置.png';'inline-title.png'='格子改名.png';'drop-outline.png'='拖放提示.png'}
     foreach($sample in $samples.GetEnumerator()) {
         $dest=Join-Path '.\dist' $sample.Value
