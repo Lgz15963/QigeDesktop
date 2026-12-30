@@ -19,6 +19,8 @@ namespace Qige
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindow(string cls,string name);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr window,StringBuilder text,int max);
         [DllImport("user32.dll")]static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]static extern IntPtr GetWindow(IntPtr window,uint relation);
         delegate bool EnumChild(IntPtr child,IntPtr param);
         [DllImport("user32.dll")]static extern bool EnumChildWindows(IntPtr parent,EnumChild callback,IntPtr param);
         readonly DispatcherTimer timer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
@@ -27,8 +29,8 @@ namespace Qige
         MonitorSettings options;
         bool busy,disposed,reported;
         HwndSource source;
-        int sequence;
-        IntPtr lastParent;
+        int checkIn;
+        IntPtr lastParent,lastForeground;
         Rect lastBounds;
         List<Rect> buttons;
         internal bool Attached=>source!=null && !source.IsDisposed && Native.IsWindow(source.Handle);
@@ -39,7 +41,7 @@ namespace Qige
         internal TaskbarMonitor(){timer.Tick+=Poll;}
         internal void Configure(MonitorSettings settings)
         {
-            options=settings.Copy();sequence=0;buttons=null;
+            options=settings.Copy();checkIn=0;buttons=null;
             if(!options.Enabled){timer.Stop();Detach();return;}
             // Startup precedes Application.Run. Enter the dispatcher before awaiting a sample,
             // otherwise the first continuation can run on a worker without a WPF context.
@@ -76,9 +78,9 @@ namespace Qige
         }
         static void AddNativeAreas(IntPtr parent,List<Rect> list)
         {
+            var name=new StringBuilder(128);
             EnumChildWindows(parent,(child,unused)=>{
                 if(!Native.IsWindowVisible(child))return true;
-                var name=new StringBuilder(128);
                 GetClassName(child,name,name.Capacity);
                 switch(name.ToString())
                 {
@@ -126,18 +128,33 @@ namespace Qige
                 {
                     Detach();buttons=null;lastParent=parent;lastBounds=bounds;
                 }
-                bool update=buttons==null || sequence++%3==0;
+                // UI Automation crosses into Explorer. Refresh after a window switch and
+                // poll less often when several extra application buttons would still fit.
+                var foreground=GetForegroundWindow();
+                bool changed=foreground!=lastForeground;
+                lastForeground=foreground;
+                bool update=buttons==null || changed || --checkIn<=0;
                 var data=await Task.Run(()=>new { Reading=sampler.Read(), Dark=IsDark(), Buttons=update?ReadButtons(parent):null });
                 if(disposed || !options.Enabled || !Native.IsWindow(parent))return;
                 Latest=data.Reading;Sampled?.Invoke(Latest);
-                if(data.Buttons!=null)buttons=data.Buttons;
+                if(data.Buttons!=null)
+                {
+                    if(data.Buttons.Count>0 || buttons==null)buttons=data.Buttons;
+                    checkIn=3;
+                }
                 var occupied=new List<Rect>(buttons??new List<Rect>());
                 AddNativeAreas(parent,occupied);
                 if(occupied.Count==0){Detach();return;}
-                int width=(int)Math.Ceiling(MeterFace.DesiredWidth(options)*GetDpiForWindow(parent)/96.0);
+                double scale=GetDpiForWindow(parent)/96.0;
+                int width=(int)Math.Ceiling(MeterFace.DesiredWidth(options)*scale);
                 if(width<60){Detach();return;}
                 var place=Locate(bounds,occupied,width,options.Position);
-                if(place.IsEmpty){Detach();return;}
+                if(place.IsEmpty){checkIn=Math.Min(checkIn,3);Detach();return;}
+                if(!changed && data.Buttons?.Count>0 && place.Left-bounds.Left>240*scale)
+                {
+                    var room=new Rect(place.Left-240*scale,place.Top,240*scale,place.Height);
+                    if(!occupied.Any(r=>r.IntersectsWith(room)))checkIn=12;
+                }
                 face.Update(options,Latest,data.Dark);
                 Mount(parent,place);reported=false;
             }
@@ -153,6 +170,10 @@ namespace Qige
 
         void Mount(IntPtr parent,Rect rect)
         {
+            // Keep an unchanged topmost child in place without a window move every second.
+            if(Attached && Native.GetParent(source.Handle)==parent && GetWindow(source.Handle,3)==IntPtr.Zero &&
+                Native.VisibleStyle(source.Handle) && Native.GetWindowRect(source.Handle,out var current) &&
+                current.L==rect.Left && current.T==rect.Top && current.R==rect.Right && current.B==rect.Bottom)return;
             var pos=new Native.Point{X=(int)rect.X,Y=(int)rect.Y};
             if(!Native.ScreenToClient(parent,ref pos)){Detach();return;}
             int w=(int)rect.Width,h=(int)rect.Height;

@@ -17,18 +17,41 @@ namespace Qige
         internal static readonly string Personal=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         internal static readonly string Shared=Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
         internal static IEnumerable<string> Roots => new[]{Personal,Shared}.Where(Directory.Exists).Distinct(Layout.Keys);
-        internal static bool TencentRunning()
+        [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+        struct ProcessEntry
         {
-            int session;
-            using(var current=Process.GetCurrentProcess())session=current.SessionId;
-            foreach(string name in new[]{"DesktopMgr64","DesktopMgr","DeskGo"})
-                foreach(var process in Process.GetProcessesByName(name))
-                    using(process)
-                    {
-                        try {if(process.SessionId==session)return true;}
-                        catch(InvalidOperationException){} // Exited between enumeration and the check.
-                    }
-            return false;
+            public uint size,usage,id;
+            public UIntPtr heap;
+            public uint module,threads,parent;
+            public int priority;
+            public uint flags;
+            [MarshalAs(UnmanagedType.ByValTStr,SizeConst=260)]public string name;
+        }
+        [DllImport("kernel32.dll")]static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateToolhelp32Snapshot(uint flags,uint processId);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern bool Process32FirstW(Microsoft.Win32.SafeHandles.SafeFileHandle snapshot,ref ProcessEntry entry);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]static extern bool Process32NextW(Microsoft.Win32.SafeHandles.SafeFileHandle snapshot,ref ProcessEntry entry);
+        [DllImport("kernel32.dll")]static extern bool ProcessIdToSessionId(uint processId,out uint session);
+        [DllImport("kernel32.dll")]static extern uint GetCurrentProcessId();
+        static readonly string[] Competitors={"DesktopMgr64.exe","DesktopMgr.exe","DeskGo.exe"};
+        internal static bool TencentRunning()=>RunningInSession(Competitors);
+
+        // Take one process-only snapshot. Process.GetProcessesByName on .NET Framework also
+        // reads every thread for each candidate name, even when none of them is running.
+        internal static bool RunningInSession(string[] names)
+        {
+            if(!ProcessIdToSessionId(GetCurrentProcessId(),out var session))return true;
+            using(var snapshot=CreateToolhelp32Snapshot(2,0))
+            {
+                var entry=new ProcessEntry{size=(uint)Marshal.SizeOf(typeof(ProcessEntry))};
+                if(snapshot.IsInvalid || !Process32FirstW(snapshot,ref entry))return true;
+                do
+                {
+                    foreach(string name in names)
+                        if(string.Equals(entry.name,name,StringComparison.OrdinalIgnoreCase) &&
+                            ProcessIdToSessionId(entry.id,out var id) && id==session)return true;
+                }while(Process32NextW(snapshot,ref entry));
+                return false;
+            }
         }
         static readonly string[] Special = {
             "{645FF040-5081-101B-9F08-00AA002F954E}", "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",

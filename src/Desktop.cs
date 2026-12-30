@@ -112,6 +112,11 @@ namespace Qige
     // It can only show the original shell list in the same session, never hide a window.
     internal sealed class Rescue : IDisposable
     {
+        sealed class HostExit : WaitHandle
+        {
+            // Process owns the handle for the lifetime of the enclosing using block.
+            internal HostExit(Process process){SafeWaitHandle=new Microsoft.Win32.SafeHandles.SafeWaitHandle(process.Handle,false);}
+        }
         EventWaitHandle stop;
         Process watcher;
         readonly IntPtr list;
@@ -145,9 +150,11 @@ namespace Qige
                 using(var ready=EventWaitHandle.OpenExisting(args[4]+"_ready"))
                 {
                     if(!Layout.Keys.Equals(host.MainModule.FileName,Integration.Exe))return 2;
-                    ready.Set();
-                    while(!host.WaitForExit(400))if(stop.WaitOne(0))return 0;
-                    if(stop.WaitOne(0))return 0;
+                    using(var exited=new HostExit(host))
+                    {
+                        ready.Set();
+                        if(WaitHandle.WaitAny(new WaitHandle[]{stop,exited})==0)return 0;
+                    }
                     Native.GetWindowThreadProcessId(list,out var pid);
                     if(shellPid==pid && list==Native.ShellList())Native.ShowWindowAsync(list,4);
                 }

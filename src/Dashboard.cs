@@ -84,10 +84,13 @@ namespace Qige
             };
             Content=root;
             messageTimer.Tick+=(s,e)=>{messageTimer.Stop();UpdateStatus();};
-            Closing+=(s,e)=>{
-                if(owner.Exiting)return;
-                e.Cancel=true;
-                if(owner.Active || (!owner.Demo && owner.Data.Monitor.Enabled))Hide();else Dispatcher.BeginInvoke(new Action(owner.Quit));
+            Closed+=(s,e)=>{
+                messageTimer.Stop();
+                if(owner.Panel==this)owner.Panel=null;
+                // The tray and desktop have their own lifetime. Release the wallpaper,
+                // window surface and second icon tree when the dashboard is dismissed.
+                if(!owner.Exiting && !owner.Active && (owner.Demo || !owner.Data.Monitor.Enabled))
+                    Dispatcher.BeginInvoke(new Action(owner.Quit));
             };
             PreviewKeyDown+=(s,e)=>{
                 if(Preview.EditingTitle)return;
@@ -183,6 +186,7 @@ namespace Qige
             var startup=Option("开机自动启动",Integration.Startup,"登录 Windows 后启动，沿用上次的启用状态。");
             var verb=Option("在系统桌面右键添加「新建格子」",Integration.Verb,"Windows 11 下可在「显示更多选项」中找到。");
             var apps=Option("一键整理时，将应用放入格子",manager.Data.GroupApps,"关闭时，应用和快捷方式排列在左侧。");
+            var accelerated=Option("硬件加速",manager.Data.HardwareAcceleration,"默认关闭以节省内存。拖动不流畅时可开启，重启栖格后生效。");
             body.Children.Add(new Separator{Margin=new Thickness(0,7,0,16)});
             var monitor=Ui.Row();monitor.Append(Ui.Glyph("\uE72E",16,Ui.Blue));monitor.Append(Ui.Text("仅使用主屏",14,Ui.Ink,true));
             monitor.Append(Ui.Text(manager.Area.Label,12,Ui.Muted),12);body.Children.Add(monitor);
@@ -198,16 +202,19 @@ namespace Qige
                 {
                     bool beforeStartup=Integration.Startup,beforeVerb=Integration.Verb,old=manager.Data.GroupApps;
                     var prior=manager.Data.Monitor;
+                    bool oldRenderer=manager.Data.HardwareAcceleration;
                     try
                     {
                         if((startup.IsChecked==true)!=beforeStartup)Integration.SetStartup(startup.IsChecked==true);
                         if((verb.IsChecked==true)!=beforeVerb)Integration.SetVerb(verb.IsChecked==true);
                         manager.Data.GroupApps=apps.IsChecked==true;manager.Data.Monitor=taskbar.Draft.Copy();
+                        manager.Data.HardwareAcceleration=accelerated.IsChecked==true;
                         manager.Store.Write(manager.Data);
                     }
                     catch(Exception ex)
                     {
                         manager.Data.GroupApps=old;manager.Data.Monitor=prior;
+                        manager.Data.HardwareAcceleration=oldRenderer;
                         try { if(Integration.Startup!=beforeStartup)Integration.SetStartup(beforeStartup);
                             if(Integration.Verb!=beforeVerb)Integration.SetVerb(beforeVerb); }catch(Exception err){Storage.Log(err);}
                         MessageBox.Show(w,ex.Message,"保存失败");return;

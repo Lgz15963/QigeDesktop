@@ -35,16 +35,16 @@ namespace Qige
 
     internal struct MeterReading
     {
+        static readonly string[] Units={"KB/s","MB/s","GB/s","TB/s"};
         internal int Cpu,Memory;
         internal double Upload,Download;
         internal static string Rate(double bytes)
         {
             if(bytes<0 || double.IsNaN(bytes) || double.IsInfinity(bytes))return "—";
-            string[] units={"KB/s","MB/s","GB/s","TB/s"};
             double value=bytes/1024;int unit=0;
-            while(value>=1023.5 && unit<units.Length-1){value/=1024;unit++;}
+            while(value>=1023.5 && unit<Units.Length-1){value/=1024;unit++;}
             string format=value>=100?"0":value>=10?"0.0":"0.00";
-            return value.ToString(format,CultureInfo.InvariantCulture)+" "+units[unit];
+            return value.ToString(format,CultureInfo.InvariantCulture)+" "+Units[unit];
         }
     }
 
@@ -85,28 +85,37 @@ namespace Qige
             internal ulong Id,Tx,Rx;
             internal bool Hardware;
         }
-        static List<Link> Links()
+        // Read the six counters/flags directly. Marshaling every MIB_IF_ROW2 also copies
+        // descriptions, aliases and physical addresses for all disconnected adapters.
+        static int Offset(string field)=>Marshal.OffsetOf<IfRow>(field).ToInt32();
+        static readonly int Size=Marshal.SizeOf<IfRow>(),Status=Offset(nameof(IfRow.status)),
+            Flags=Offset(nameof(IfRow.flags)),Type=Offset(nameof(IfRow.type)),Luid=Offset(nameof(IfRow.luid)),
+            Transmit=Offset(nameof(IfRow.tx)),Receive=Offset(nameof(IfRow.rx));
+        readonly List<Link> active=new List<Link>();
+        List<Link> Links()
         {
             if(GetIfTable2(out var table)!=0)return null;
             try
             {
-                var links=new List<Link>();
+                active.Clear();
                 int length=Marshal.ReadInt32(table);
-                int size=Marshal.SizeOf(typeof(IfRow));
                 for(int i=0;i<length;i++)
                 {
-                    var row=(IfRow)Marshal.PtrToStructure(IntPtr.Add(table,8+i*size),typeof(IfRow));
-                    if(row.status!=1 || (row.flags&2)!=0 || row.type==24 || row.type==131)continue;
-                    links.Add(new Link{Id=row.luid,Tx=row.tx,Rx=row.rx,Hardware=(row.flags&1)!=0});
+                    var row=IntPtr.Add(table,8+i*Size);
+                    if(Marshal.ReadInt32(row,Status)!=1)continue;
+                    int flags=Marshal.ReadByte(row,Flags),type=Marshal.ReadInt32(row,Type);
+                    if((flags&2)!=0 || type==24 || type==131)continue;
+                    active.Add(new Link{Id=(ulong)Marshal.ReadInt64(row,Luid),Tx=(ulong)Marshal.ReadInt64(row,Transmit),
+                        Rx=(ulong)Marshal.ReadInt64(row,Receive),Hardware=(flags&1)!=0});
                 }
-                return links;
+                return active;
             }
             finally {FreeMibTable(table);}
         }
 
         ulong lastTotal,lastIdle;
         long lastTicks;
-        Dictionary<ulong,Link> previous=new Dictionary<ulong,Link>();
+        Dictionary<ulong,Link> previous=new Dictionary<ulong,Link>(),current=new Dictionary<ulong,Link>();
         internal int AdapterCount {get;private set;}
         internal int UpdateCpu(ulong idle,ulong kernel,ulong user)
         {
@@ -122,7 +131,7 @@ namespace Qige
             bool physical=links.Any(l=>l.Hardware);
             double seconds=(now-lastTicks)/(double)Stopwatch.Frequency;
             double tx=0,rx=0;
-            var current=new Dictionary<ulong,Link>();
+            current.Clear();
             foreach(var link in links)
             {
                 if(physical && !link.Hardware)continue;
@@ -134,7 +143,7 @@ namespace Qige
             sample.Upload=seconds>0?tx/seconds:0;
             sample.Download=seconds>0?rx/seconds:0;
             AdapterCount=current.Count;
-            previous=current;lastTicks=now;
+            var spare=previous;previous=current;current=spare;lastTicks=now;
         }
         internal MeterReading Read()
         {

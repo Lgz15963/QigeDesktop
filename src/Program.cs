@@ -10,7 +10,7 @@ using System.Windows;
 [assembly:AssemblyTitle("栖格桌面")]
 [assembly:AssemblyProduct("栖格桌面")]
 [assembly:AssemblyDescription("主屏桌面管理与布局还原")]
-[assembly:AssemblyVersion("1.1.1.0")]
+[assembly:AssemblyVersion("1.1.2.0")]
 [assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace Qige
@@ -62,6 +62,10 @@ namespace Qige
                     var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
                     Ui.Init(app);
                     manager=new Manager(new Storage(Storage.Home),Native.Main(),demo?Samples():null);
+                    // Choose before any HWND is drawn. A dual-GPU desktop can otherwise
+                    // keep two 3D driver contexts alive for a mostly static surface.
+                    if(!manager.Data.HardwareAcceleration)
+                        System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
                     app.SessionEnding+=(s,e)=>manager.Dispose();
                     app.DispatcherUnhandledException+=(s,e)=>{
                         e.Handled=true;Storage.Log(e.Exception);

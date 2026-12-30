@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using Forms=System.Windows.Forms;
@@ -102,7 +103,7 @@ namespace Qige
 
         void Changed(object sender,FileSystemEventArgs args)=>Interlocked.Exchange(ref dirty,1);
 
-        void Tick(object sender,EventArgs args)
+        async void Tick(object sender,EventArgs args)
         {
             if(Exiting || busy)return;
             busy=true;
@@ -112,7 +113,8 @@ namespace Qige
                 if(newEvent.WaitOne(0)){if(!Active)Show();Create();}
                 if(++ticks%4==0)
                 {
-                    var now=Catalog.TencentRunning();
+                    var now=await Task.Run(()=>Catalog.TencentRunning());
+                    if(Exiting)return;
                     if(now!=Conflict)
                     {
                         Conflict=now;
@@ -321,7 +323,7 @@ namespace Qige
             {
                 Data.Enabled=true;
                 if(!Persist()){Data.Enabled=false;Detach();return;}
-                Panel?.Hide();Note("已启用主屏桌面。双击托盘图标打开管理窗口。");
+                Panel?.Close();Note("已启用主屏桌面。双击托盘图标打开管理窗口。");
             }
         }
         internal void Quit()

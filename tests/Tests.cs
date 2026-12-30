@@ -126,6 +126,8 @@ namespace Qige
             var store=new Storage(dir);store.Write(data);
             var legacy=new JavaScriptSerializer().Deserialize<State>(Json(new { Current=original }));
             legacy.Validate();
+            Check(!legacy.HardwareAcceleration,"upgrading an old profile should default to low memory rendering");
+            data.HardwareAcceleration=true;
             Check(legacy.Monitor.Enabled && legacy.Monitor.Position==BarSide.Tray &&
                 legacy.Monitor.Cells.SequenceEqual(new[]{Metric.Upload,Metric.Memory,Metric.Download,Metric.Cpu}),"legacy taskbar defaults");
             data.Monitor.Select(0,Metric.Cpu);
@@ -134,6 +136,7 @@ namespace Qige
             data.Monitor.Enabled=false;
             original.Dissolve(docs);store.Write(data);
             data=store.Load();Check(snapshot==Json(data.History[0].Layout),"saved layout unexpectedly mutated");
+            Check(data.HardwareAcceleration,"rendering preference not persisted");
             Check(!data.Monitor.Enabled && data.Monitor.Position==BarSide.Center &&
                 data.Monitor.Cells.SequenceEqual(new[]{Metric.Cpu,Metric.Empty,Metric.Download,Metric.Upload}),"taskbar settings roundtrip");
             entries.RemoveAll(e=>e.Key=="02.lnk" || e.Key=="b.txt");
@@ -461,6 +464,9 @@ namespace Qige
         }
         static void UiTest(string dir)
         {
+            Check(Catalog.RunningInSession(new[]{Path.GetFileName(Integration.Exe).ToUpperInvariant()}),"process query missed current process");
+            Check(!Catalog.RunningInSession(new[]{Guid.NewGuid().ToString("N")+".exe"}),"false positive process match");
+            RenderOptions.ProcessRenderMode=RenderMode.SoftwareOnly;
             var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};Ui.Init(app);
             MeterTest();
             var actual=Native.Main();
@@ -543,7 +549,13 @@ namespace Qige
                 }
                 Console.WriteLine("PASS  WPF buttons, icons, undo, layout history, layered child, five monitor offsets and sizes");
                 HostTest(owner);
-                owner.Dispose();dashboard.Close();Pump();
+                // Simulate dismissing the panel with the meter enabled, without starting
+                // tray services or mounting anything outside the test host.
+                owner.Demo=false;
+                dashboard.Close();Pump();
+                Check(owner.Panel==null && !owner.Exiting,"dismissal should release the dashboard without shutting down the tray");
+                owner.Demo=true;
+                owner.Dispose();
             }
             Check(handle==Native.ShellList() && visible==Native.VisibleStyle(handle),"unexpected change to Windows desktop");
             app.Shutdown();
