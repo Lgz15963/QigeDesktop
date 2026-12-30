@@ -66,6 +66,21 @@ namespace Qige
             }
             finally {Release(view);Release(browser);Release(dispatch);Release(windows);}
         }
+        // Read the current Explorer view, including its icon size. No item enumeration.
+        internal static IconSpacing ReadSpacing()
+        {
+            try
+            {
+                return WithDesktopView<IconSpacing>(view=>{
+                    var point=new Native.Point();
+                    if(((IFolderView)view).GetSpacing(ref point)<0 || point.X<16 || point.Y<16)return null;
+                    return new IconSpacing{Horizontal=point.X,Vertical=point.Y};
+                });
+            }
+            catch(COMException){return null;}
+            catch(InvalidCastException){return null;}
+            catch(InvalidComObjectException){return null;}
+        }
         internal static Result Capture(MonitorArea area,IEnumerable<Entry> live)
         {
             var origin=new Native.Point{X=area.X,Y=area.Y};

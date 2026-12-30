@@ -16,6 +16,8 @@ namespace Qige
         internal Storage Store;
         internal Dictionary<string,Entry> Live;
         internal MonitorArea Area;
+        internal IconSpacing SystemSpacing;
+        internal Size Pitch=>Data.Spacing.Resolve(SystemSpacing);
         internal bool Active=>host?.Attached==true;
         internal bool Conflict,Demo,Exiting;
         internal bool CanUndo=>undo.Count>0;
@@ -25,7 +27,7 @@ namespace Qige
         readonly List<FileSystemWatcher> watchers=new List<FileSystemWatcher>();
         readonly DispatcherTimer poll=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(700)};
         int dirty,ticks,failedSync;
-        bool busy,refreshForDpi;
+        bool busy,refreshForDpi,refreshForArea;
         bool Interacting=>desktop?.Interacting==true || Panel?.Preview.Interacting==true;
         DesktopHost host;
         Board desktop;
@@ -35,6 +37,7 @@ namespace Qige
         internal Manager(Storage store,MonitorArea area,IEnumerable<Entry> sample=null)
         {
             Store=store;Area=area;Demo=sample!=null;
+            SystemSpacing=ExplorerLayout.ReadSpacing()??IconSpacing.Fallback(area.Dpi);
             Conflict=!Demo && Catalog.TencentRunning();
             Data=Demo?null:store.Load();
             Live=(sample??Catalog.Scan()).ToDictionary(e=>e.Key,Layout.Keys);
@@ -129,12 +132,15 @@ namespace Qige
                 if(!Area.Equals(current))
                 {
                     refreshForDpi|=current.Dpi!=Area.Dpi;
+                    refreshForArea=true;
                     Area=current;Panel?.FitMonitor();Panel?.UpdateStatus();
                 }
-                if(refreshForDpi && !Interacting)
+                if(refreshForArea && !Interacting)
                 {
-                    refreshForDpi=false;
-                    Catalog.RefreshIcons();Paint();
+                    if(refreshForDpi)Catalog.RefreshIcons();
+                    ReadSpacing(refreshForDpi);
+                    refreshForArea=refreshForDpi=false;
+                    Paint();
                 }
                 if(!Data.Enabled || Conflict)return;
                 if(host==null) {if(ticks%4==0)Attach(false);return;}
@@ -157,7 +163,8 @@ namespace Qige
             var next=Catalog.Scan().ToDictionary(e=>e.Key,Layout.Keys);
             bool changed=next.Count!=Live.Count || next.Any(p=>!Live.TryGetValue(p.Key,out var old) || old.Label!=p.Value.Label || old.Kind!=p.Value.Kind);
             if(force)Catalog.RefreshIcons();
-            if(!changed && !force)return;
+            bool spacingChanged=(force || ticks%90==0) && ReadSpacing();
+            if(!changed && !force && !spacingChanged)return;
             Live=next;Catalog.Prune(next.Values);
             int added=Data.Current.Reconcile(Live.Values);
             if(added>0)Persist();
@@ -168,6 +175,17 @@ namespace Qige
         {
             desktop?.Draw();
             Panel?.Preview.Draw();Panel?.UpdateStatus();
+        }
+        bool ReadSpacing(bool reset=false)
+        {
+            if(Demo)return false;
+            var old=Pitch;
+            SystemSpacing=ExplorerLayout.ReadSpacing()??(reset?IconSpacing.Fallback(Area.Dpi):SystemSpacing);
+            return Pitch!=old;
+        }
+        internal void ApplySpacing()
+        {
+            ResetView();Paint();
         }
         bool Persist()
         {
@@ -279,7 +297,11 @@ namespace Qige
             Data.History.RemoveAt(index);if(!Persist())Data.History.Insert(index,shot);
             Panel?.UpdateStatus();
         }
-        internal void Settings()=>Dialogs.Settings(this);
+        internal void Settings()
+        {
+            if(ReadSpacing())Paint();
+            Dialogs.Settings(this);
+        }
         internal void History()=>Dialogs.History(this);
         internal void Show()
         {
@@ -298,6 +320,7 @@ namespace Qige
             try
             {
                 Area=Native.Main();
+                ReadSpacing();
                 if(host==null)host=new DesktopHost(()=>desktop=new Board(this));
                 host.Sync(Area);
                 failedSync=0;

@@ -153,6 +153,12 @@ namespace Qige
             var legacy=new JavaScriptSerializer().Deserialize<State>(Json(new { Current=original }));
             legacy.Validate();
             Check(!legacy.HardwareAcceleration,"upgrading an old profile should default to low memory rendering");
+            var system=new IconSpacing{Horizontal=115,Vertical=147};
+            Check(legacy.Spacing.Resolve(system)==new Size(115,147),"legacy layout must follow Explorer");
+            legacy.Spacing=null;legacy.Validate();
+            legacy.Spacing.Horizontal=-4;legacy.Spacing.Vertical=5000;legacy.Validate();
+            Check(legacy.Spacing.Resolve(system)==new Size(115,147),"invalid spacing fallback");
+            data.Spacing.Horizontal=132;
             data.HardwareAcceleration=true;
             Check(legacy.Monitor.Enabled && legacy.Monitor.Position==BarSide.Tray &&
                 legacy.Monitor.Cells.SequenceEqual(new[]{Metric.Upload,Metric.Memory,Metric.Download,Metric.Cpu}),"legacy taskbar defaults");
@@ -163,11 +169,13 @@ namespace Qige
             original.Dissolve(docs);store.Write(data);
             data=store.Load();Check(snapshot==Json(data.History[0].Layout),"saved layout unexpectedly mutated");
             Check(data.HardwareAcceleration,"rendering preference not persisted");
+            Check(data.Spacing.Resolve(system)==new Size(132,147),"independent spacing not persisted");
             Check(!data.Monitor.Enabled && data.Monitor.Position==BarSide.Center &&
                 data.Monitor.Cells.SequenceEqual(new[]{Metric.Cpu,Metric.Empty,Metric.Download,Metric.Upload}),"taskbar settings roundtrip");
             entries.RemoveAll(e=>e.Key=="02.lnk" || e.Key=="b.txt");
             entries.Add(Fake("的新软件.lnk"));entries.Add(Fake("新的照片.jpg",Kind.Media));
             int extras=data.Restore(data.History[0],entries);
+            Check(data.Spacing.Horizontal==132 && data.Spacing.Vertical==0,"layout restore replaced spacing");
             Check(!data.Monitor.Enabled && data.Monitor.Cells[1]==Metric.Empty,"restoring icons changed taskbar settings");
             var m=data.Current;
             m.Validate();
@@ -195,6 +203,54 @@ namespace Qige
             try{var dup=m.Copy();dup.Slots.Add(dup.Slots.First().Copy());dup.Validate();throw new Exception("duplicate accepted");}
             catch(InvalidDataException){count++;}
             Console.WriteLine("PASS  persistence, restore gaps, new items, lock, manual groups, backup recovery");
+        }
+        static Layout SpacingLayout()
+        {
+            var m=new Layout{Columns=20,Rows=10,CellWidth=94.0*10*2560/20/1528};
+            m.Boxes.Add(new Box{X=11,Y=0,W=5,H=8.27,Locked=true});
+            m.Boxes.Add(new Box{X=16,Y=0,W=4,H=7.74,Locked=true});
+            m.Boxes.Add(new Box{X=16,Y=7.74,W=4,H=2.26,Locked=true,Collapsed=true,List=true});
+            m.Place(Enumerable.Range(0,50).Select(i=>"loose"+i),"");
+            m.Place(Enumerable.Range(0,37).Select(i=>"tool"+i),m.Boxes[0].Id);
+            m.Place(Enumerable.Range(0,18).Select(i=>"file"+i),m.Boxes[1].Id);
+            m.Place(Enumerable.Range(0,4).Select(i=>"hidden"+i),m.Boxes[2].Id);
+            m.Validate();return m;
+        }
+        static void SpacingTests()
+        {
+            var m=SpacingLayout();
+            string original=Json(m);
+            var area=new MonitorArea{Width=2560,Height=1528,Dpi=144};
+            var standard=new IconGrid(m,area,new Size(115,147));
+            Check(standard.PageCount==1,"unexpected page at default pitch");
+            foreach(var item in m.Slots.Where(s=>s.BoxId==""))
+            {
+                Check(standard.Locate(item.Index,0,out var rect) &&
+                      Math.Abs(rect.X*standard.Scale-115*m.Column(item.Index))<.001 &&
+                      Math.Abs(rect.Y*standard.Scale-147*m.Row(item.Index))<.001,"default spacing must keep all five columns");
+            }
+            Check(new IconGrid(m,area,new Size(320,350)).PageCount>1,"large pitch needs paging");
+            var paged=new IconGrid(m,area,new Size(230,250));
+            Check(paged.PageCount>1 && !paged.Hit(new Point(20,930),0,out _).HasValue,"pager covering last row");
+            foreach(var size in new[]{new Size(115,147),new Size(115,150),new Size(130,128),
+                                      new Size(48,64),new Size(320,350),new Size(640,640)})
+            {
+                var grid=new IconGrid(m,area,size);
+                var seen=new HashSet<int>();
+                foreach(var item in m.Slots.Where(s=>s.BoxId==""))
+                    for(int p=0;p<grid.PageCount;p++)
+                    {
+                        if(!grid.Locate(item.Index,p,out var r))continue;
+                        Check(seen.Add(item.Index) && grid.Hit(new Point(r.X+r.Width/2,r.Y+r.Height/2),p,out var hit)==item.Index &&
+                            hit==r,"drop targets must match visible positions across pages");
+                        Check(!m.Boxes.Any(b=>r.Left<b.Right*m.CellWidth-1e-6 && r.Right>b.X*m.CellWidth+1e-6 &&
+                            r.Top<b.Bottom*94-1e-6 && r.Bottom>b.Y*94+1e-6),"desktop tile overlaps a fence");
+                    }
+                Check(seen.Count==50 && original==Json(m),"spacing reflow lost an item or changed a slot");
+            }
+            var tiny=new IconGrid(m,new MonitorArea{Width=600,Height=420,Dpi=96},new Size(640,640));
+            Check(tiny.Locate(0,0,out var slot) && tiny.Hit(new Point(1,1),0,out _)==0,"no free space fallback");
+            Console.WriteLine("PASS  system pitch, stable slots, custom spacing, collision-free pages and drop coordinates");
         }
         static void LayoutTests()
         {
@@ -305,7 +361,8 @@ namespace Qige
                 Near(drag.Icon.RenderTransform.Value.OffsetX,p.X+49.9-8),"drag inside a box must move just the pointer image");
             RenderBox(board,frame,"drop-outline.png");
             drag.Move(new Point(2,2));
-            Check(Near(drag.Outline.Width,model.CellWidth-6) && drag.Outline.Background==null && drag.Outline.Visibility==Visibility.Visible,"loose desktop outline");
+            Check(Near(drag.Outline.Width,board.GridSpacing.X-6) && Near(drag.Outline.Height,board.GridSpacing.Y-6) &&
+                drag.Outline.Background==null && drag.Outline.Visibility==Visibility.Visible,"loose desktop outline");
             drag.Move(new Point(-10,2));
             Check(drag.Outline.Visibility==Visibility.Collapsed,"out of bounds drag should hide outline");
             drag.Move(new Point(2,2));
@@ -314,7 +371,8 @@ namespace Qige
             Check(drag.Outline.Parent==null && drag.Icon.Parent==null && original==Json(model),"drag cleanup changed items");
             var firstLoose=model.Slots.First(s=>s.BoxId=="");
             int undoBeforeSelfDrop=manager.CanUndo?1:0;
-            board.MoveAt(new[]{firstLoose.Key},new Point(model.Column(firstLoose.Index)*model.CellWidth+10,model.Row(firstLoose.Index)*94+10));
+            Check(board.GridSpacing.Locate(firstLoose.Index,0,out var firstCell),"first item on page");
+            board.MoveAt(new[]{firstLoose.Key},new Point(firstCell.X+10,firstCell.Y+10));
             Check((manager.CanUndo?1:0)==undoBeforeSelfDrop && Json(model)==original,"dropping item onto its own slot should be a no-op");
             var moved2=frame.Preview(Edge.Move,new Vector(-15.75,0),true);
             frame.Cancel();frame.Commit(Edge.Move,moved2);Pump();
@@ -432,6 +490,21 @@ namespace Qige
             Inspect(owner.History,w=>Render((FrameworkElement)w.Content,"history.png",1.5));
             Inspect(owner.Settings,w=>{
                 Render((FrameworkElement)w.Content,"settings.png",1.5);
+                Walk<Button>(w).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="图标间距")
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var spacing=Walk<SpacingPage>(w).Single();
+                var checks=Walk<CheckBox>(spacing).ToArray();
+                var numbers=Walk<TextBox>(spacing).ToArray();
+                Check(spacing.IsVisible && checks.Length==2 && checks.All(c=>c.IsChecked==true) &&
+                      numbers.Length==2 && numbers.All(n=>!n.IsEnabled),"auto spacing page");
+                checks[0].IsChecked=false;numbers[0].Text="125";
+                Render((FrameworkElement)w.Content,"spacing-settings.png",1.5);
+                Check(spacing.Read().Horizontal==125 && spacing.Read().Vertical==0 && owner.Data.Spacing.Horizontal==0,"staged spacing");
+                checks[1].IsChecked=false;numbers[1].Text="abc";
+                Check(spacing.Read()==null,"invalid vertical input accepted");
+                Walk<Button>(spacing).Single(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="恢复默认")
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(spacing.Read().Vertical==0 && spacing.Read().Horizontal==0 && checks.All(c=>c.IsChecked==true),"reset spacing");
                 Walk<Button>(w).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="任务栏监控")
                     .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 var page=Walk<MonitorPage>(w).Single();
@@ -443,6 +516,30 @@ namespace Qige
                 Walk<CheckBox>(page).Single().IsChecked=false;
                 Check(!page.Draft.Enabled && owner.Data.Monitor.Enabled,"settings should be staged until save");
             });
+            // Exercise the real Save/Cancel paths with the test profile and scratch registry.
+            var beforeSettings=Json(owner.Data.Current);
+            owner.Demo=false;
+            try
+            {
+                void ChangeSpacing(Window w,string action)
+                {
+                    void Click(string label)=>Walk<Button>(w).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)==label)
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Click("图标间距");
+                    var page=Walk<SpacingPage>(w).Single();
+                    Walk<CheckBox>(page).Last().IsChecked=false;
+                    Walk<TextBox>(page).Last().Text="162";
+                    Click(action);
+                }
+                Inspect(owner.Settings,w=>ChangeSpacing(w,"取消"));
+                Check(owner.Data.Spacing.Vertical==0,"cancel applied a setting");
+                Inspect(owner.Settings,w=>ChangeSpacing(w,"保存"));
+                var saved=owner.Store.Load();
+                Check(saved.Spacing.Horizontal==0 && saved.Spacing.Vertical==162 &&
+                      Math.Abs(board.GridSpacing.Y*board.GridSpacing.Scale-162)<.01,"save or immediate redraw failed");
+                Check(Json(saved.Current)==beforeSettings,"saving spacing edited the layout");
+            }
+            finally{owner.Demo=true;owner.Data.Spacing=new IconSpacing();owner.ApplySpacing();}
             while(owner.CanUndo)owner.Undo();
             Check(original==Json(owner.Data.Current),"undo interactions");
             Console.WriteLine("PASS  inline creation and rename, focus loss, cancel, undo, multi-item drag in/out, save, history and settings dialogs");
@@ -511,6 +608,57 @@ namespace Qige
                 Check(!monitor.Attached,"toggle should unmount");
             }
         }
+        static void SpacingViewTest(string dir,MonitorArea area)
+        {
+            var layout=SpacingLayout();
+            var items=layout.Slots.Where(s=>s.Key!="tool7").Select(s=>new Entry{
+                Key=s.Key,Label=s.Key,Kind=Kind.App,Path=Integration.Exe}).ToArray();
+            using(var manager=new Manager(new Storage(dir),area,items))
+            {
+                manager.Data.Current=layout;
+                manager.SystemSpacing=new IconSpacing{Horizontal=115,Vertical=147};
+                string original=Json(layout);
+                var board=new Board(manager);
+                var canvas=(Canvas)Walk<Viewbox>(board).First().Child;
+                void Arrange()
+                {
+                    var size=new Size(area.Width,area.Height);
+                    board.Measure(size);board.Arrange(new Rect(size));board.UpdateLayout();
+                }
+                Point Center(string key)
+                {
+                    var tile=Walk<Border>(board).Single(t=>(t.ToolTip as string)==key+"\n"+Integration.Exe);
+                    var icon=Walk<Image>(tile).Single();
+                    return icon.TranslatePoint(new Point(icon.ActualWidth/2,icon.ActualHeight/2),board);
+                }
+                bool Near(double n,double expected)=>Math.Abs(n-expected)<.1;
+                Arrange();
+                Check(Walk<Image>(board).Count()==104,"missing or collapsed slots should stay empty");
+                Check(Near(Center("loose10").X-Center("loose0").X,115) && Near(Center("loose1").Y-Center("loose0").Y,147),
+                      "rendered desktop pitch");
+                Check(Near(Center("tool1").X-Center("tool0").X,115) && Near(Center("tool5").Y-Center("tool0").Y,147) &&
+                      Near(Center("tool8").X-Center("tool6").X,230),"five-column pitch and missing shortcut");
+                Check(Near(Center("file1").X-Center("file0").X,115) && Near(Center("file4").Y-Center("file0").Y,147),
+                      "four-column pitch");
+                var frames=Walk<Board.BoxFrame>(board).Select(f=>f.TranslatePoint(new Point(),board)).ToArray();
+                manager.Data.Spacing=new IconSpacing{Horizontal=140,Vertical=135};
+                board.Draw();Arrange();
+                Check(Near(Center("tool1").X-Center("tool0").X,140) && Near(Center("tool4").Y-Center("tool0").Y,135),
+                      "custom pitch and wrapping");
+                Check(frames.SequenceEqual(Walk<Board.BoxFrame>(board).Select(f=>f.TranslatePoint(new Point(),board))) &&
+                      original==Json(layout),"settings moved a locked box or mutated the layout");
+                board.MoveAt(new[]{"tool5"},board.TranslatePoint(Center("tool5"),canvas));
+                Check(!manager.CanUndo && original==Json(layout),"box drop hit the wrong tile");
+                board.MoveAt(new[]{"tool0"},board.TranslatePoint(Center("tool5"),canvas));
+                Check(layout.Find("tool0").Index==5 && layout.Find("tool5").Index==0,"custom pitch swap");
+                manager.Undo();Check(original==Json(manager.Data.Current),"custom spacing undo");
+                manager.Data.Spacing=new IconSpacing{Horizontal=230,Vertical=250};
+                board.Draw();Arrange();
+                Check(board.GridSpacing.PageCount>1 && frames.SequenceEqual(Walk<Board.BoxFrame>(board)
+                    .Select(f=>f.TranslatePoint(new Point(),board))),"paging moved a locked box");
+            }
+            Console.WriteLine("PASS  rendered desktop, 5 and 4 column fences, retained gap, custom reflow, drop and undo");
+        }
         static void UiTest(string dir)
         {
             Check(Catalog.RunningInSession(new[]{Path.GetFileName(Integration.Exe).ToUpperInvariant()}),"process query missed current process");
@@ -552,13 +700,17 @@ namespace Qige
             var native=ExplorerLayout.Capture(actual,catalog);
             if(native!=null)
             {
+                var pitch=ExplorerLayout.ReadSpacing();
+                Check(pitch!=null && pitch.Horizontal==native.StepX && pitch.Vertical==native.StepY,"Explorer pitch differs from native import");
                 Console.WriteLine($"READ  native icons={native.Total} matched={native.Recognized} primary={native.Placed} grid={native.StepX}x{native.StepY}");
                 Check(native.Layout.Slots.Count==catalog.Count,"native import omitted entries");
             }
             else Console.WriteLine("SKIP  Windows folder view import unavailable");
             var reference=new MonitorArea{Width=2560,Height=1528,Dpi=144,ScreenWidth=2560,ScreenHeight=1600};
+            SpacingViewTest(dir,reference);
             using(var owner=new Manager(new Storage(dir),reference,Program.Samples()))
             {
+                owner.SystemSpacing=new IconSpacing{Horizontal=115,Vertical=147};
                 var dashboard=owner.Panel=new Dashboard(owner) {WindowStartupLocation=WindowStartupLocation.Manual,Left=-24000,Top=-20000,ShowInTaskbar=false,ShowActivated=false};
                 dashboard.Show();Pump();
                 var hwnd=(HwndSource)PresentationSource.FromVisual(dashboard);
@@ -648,7 +800,7 @@ namespace Qige
                 string dir=Path.GetFullPath(Path.Combine("build","test-state",Guid.NewGuid().ToString("N")));
                 try
                 {
-                    LayoutTests();RoundTrip(dir);IntegrationTest();
+                    LayoutTests();SpacingTests();RoundTrip(dir);IntegrationTest();
                     if(args.Contains("--headless"))Console.WriteLine("SKIP  interactive Windows desktop tests (headless build)");
                     else UiTest(dir);
                 }

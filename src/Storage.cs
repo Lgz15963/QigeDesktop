@@ -22,12 +22,15 @@ namespace Qige
         public bool HardwareAcceleration { get; set; }
         public bool Enabled { get; set; }
         public MonitorSettings Monitor { get; set; }=new MonitorSettings();
+        public IconSpacing Spacing { get; set; }=new IconSpacing();
         internal void Validate()
         {
             if (Version!=1 || Current==null || History==null) throw new InvalidDataException("未识别的布局版本");
             Current.Validate();
             if(Monitor==null)Monitor=new MonitorSettings();
             Monitor.Validate();
+            if(Spacing==null)Spacing=new IconSpacing();
+            Spacing.Validate();
             foreach(var item in History)
             {
                 if(item?.Layout==null || string.IsNullOrWhiteSpace(item.Name)) throw new InvalidDataException("布局记录无效");

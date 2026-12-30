@@ -32,6 +32,7 @@ namespace Qige
         readonly HashSet<string> nextSelection=new HashSet<string>(Layout.Keys);
         List<(string Key,Rect Bounds)> looseTiles;
         Layout Model=>owner.Data.Current;
+        internal IconGrid GridSpacing {get;private set;}
         internal bool Interacting=>EditingTitle || cancelTransform!=null || pressed!=null || rubber!=null;
         int page;
         string pressed;
@@ -60,7 +61,7 @@ namespace Qige
             PreviewMouseLeftButtonUp+=Finish;
             LostMouseCapture+=(s,e)=>{if(!IsMouseCaptured){ClearRubber();EndDrag();}};
             Unloaded+=(s,e)=>{cancelTransform?.Invoke();ClearRubber();EndDrag();};
-            MouseWheel+=(s,e)=>{if(Model.PageCount>1){Page(e.Delta<0?1:-1);e.Handled=true;}};
+            MouseWheel+=(s,e)=>{if(GridSpacing.PageCount>1){Page(e.Delta<0?1:-1);e.Handled=true;}};
             KeyDown+=Keys;
             AllowDrop=true;
             DragOver+=(s,e)=>CheckDrop(e);
@@ -87,7 +88,7 @@ namespace Qige
 
         void Page(int delta)
         {
-            page=(page+Model.PageCount+delta)%Model.PageCount;
+            page=(page+GridSpacing.PageCount+delta)%GridSpacing.PageCount;
             selection.Clear();Draw();
         }
         internal void ResetView(){page=0;scroll.Clear();selection.Clear();}
@@ -96,17 +97,17 @@ namespace Qige
             EndTitleEdit(true);
             cancelTransform?.Invoke();ClearRubber();EndDrag();targets.Clear();
             var m=Model;
-            page=Math.Max(0,Math.Min(page,m.PageCount-1));
             canvas.Children.Clear();tiles.Clear();
             canvas.Width=m.Columns*CW;canvas.Height=m.Rows*CH;
-            if(m.PageCount>1)canvas.Height+=38;
+            GridSpacing=new IconGrid(m,owner.Area,owner.Pitch);
+            page=Math.Max(0,Math.Min(page,GridSpacing.PageCount-1));
             var byBox=new Dictionary<string,List<Slot>>(m.Boxes.Count);
             foreach(var slot in m.Slots)
             {
                 if(slot.BoxId=="")
                 {
-                    if(slot.Index/m.Capacity==page && owner.Live.TryGetValue(slot.Key,out var entry))
-                        Put(canvas,Tile(entry,CW-4,CH-4,43,false),m.Column(slot.Index)*CW+2,m.Row(slot.Index)*CH+2);
+                    if(GridSpacing.Locate(slot.Index,page,out var r) && owner.Live.TryGetValue(slot.Key,out var entry))
+                        Put(canvas,Tile(entry,r.Width-4,r.Height-4,43,false),r.X+2,r.Y+2);
                 }
                 else
                 {
@@ -118,11 +119,11 @@ namespace Qige
             selection.IntersectWith(tiles.Keys);
             PaintSelection();
             pager.Children.Clear();
-            ((FrameworkElement)pager.Parent).Visibility=m.PageCount>1?Visibility.Visible:Visibility.Collapsed;
-            if(m.PageCount>1)
+            ((FrameworkElement)pager.Parent).Visibility=GridSpacing.PageCount>1?Visibility.Visible:Visibility.Collapsed;
+            if(GridSpacing.PageCount>1)
             {
                 pager.Append(Ui.Btn("",()=>Page(-1),"\uE76B","Glass","上一页"),0);
-                pager.Append(Ui.Text((page+1)+" / "+m.PageCount,12,"White"),3);
+                pager.Append(Ui.Text((page+1)+" / "+GridSpacing.PageCount,12,"White"),3);
                 pager.Append(Ui.Btn("",()=>Page(1),"\uE76C","Glass","下一页"),3);
             }
         }
@@ -149,21 +150,24 @@ namespace Qige
 
         Border Tile(Entry entry,double w,double h,double size,bool list)
         {
+            double factor=list?1:Math.Min(1,Math.Min(w/48,h/69));
+            if(!list)size=Math.Min(size*factor,Math.Min(w-4,h-28*factor));
             var tile=new Border{Width=w,Height=h,CornerRadius=new CornerRadius(5),BorderThickness=new Thickness(1),
                 Background=Brushes.Transparent,ToolTip=entry.Label+"\n"+entry.Path,ClipToBounds=true};
             var body=new StackPanel{Orientation=list?Orientation.Horizontal:Orientation.Vertical,
-                Margin=list?new Thickness(6,0,6,0):new Thickness(1,6,1,0),VerticalAlignment=list?VerticalAlignment.Center:VerticalAlignment.Top};
+                Margin=list?new Thickness(6,0,6,0):new Thickness(1,6*factor,1,0),VerticalAlignment=list?VerticalAlignment.Center:VerticalAlignment.Top};
             var icon=Catalog.Icon(entry);
             if(icon!=null)
             {
                 body.Children.Add(TileImage(icon,size));
             }
             else body.Children.Add(Ui.Glyph(entry.Kind==Kind.Folder?"\uE8B7":"\uE7C3",size,"White"));
-            var name=Ui.Text(entry.Label,11.2,"White");name.Effect=TileShadow;
+            var name=Ui.Text(entry.Label,11.2*factor,"White");name.Effect=TileShadow;
             name.TextWrapping=list?TextWrapping.NoWrap:TextWrapping.Wrap;
             name.TextAlignment=list?TextAlignment.Left:TextAlignment.Center;
-            name.Margin=list?new Thickness(10,0,0,0):new Thickness(0,4,0,0);
-            name.MaxWidth=list?w-size-26:w-5;name.MaxHeight=list?18:31;name.LineHeight=15;
+            name.Margin=list?new Thickness(10,0,0,0):new Thickness(0,4*factor,0,0);
+            name.MaxWidth=Math.Max(1,list?w-size-26:w-5);
+            name.MaxHeight=list?18:(h-size>=41*factor+2?31:15)*factor;name.LineHeight=15*factor;
             tile.SizeChanged+=(s,e)=>name.MaxWidth=Math.Max(1,e.NewSize.Width-(list?size+26:5));
             body.Children.Add(name);tile.Child=body;tiles[entry.Key]=tile;
             tile.MouseEnter+=(s,e)=>{if(!selection.Contains(entry.Key))tile.Background=Hover;};
@@ -197,7 +201,7 @@ namespace Qige
             looseTiles=new List<(string,Rect)>();
             foreach(var slot in Model.Slots)
             {
-                if(slot.BoxId=="" && slot.Index/Model.Capacity==page && tiles.TryGetValue(slot.Key,out var tile))
+                if(slot.BoxId=="" && tiles.TryGetValue(slot.Key,out var tile))
                     looseTiles.Add((slot.Key,new Rect(Canvas.GetLeft(tile),Canvas.GetTop(tile),
                         tile.ActualWidth>0?tile.ActualWidth:tile.Width,tile.ActualHeight>0?tile.ActualHeight:tile.Height)));
             }
@@ -313,9 +317,8 @@ namespace Qige
         {
             if(box==null)
             {
-                int col=Math.Max(0,Math.Min(Model.Columns-1,(int)(p.X/CW)));
-                int row=Math.Max(0,Math.Min(Model.Rows-1,(int)(p.Y/CH)));
-                to=Model.At(col,row,page);
+                to=GridSpacing.Hit(p,page,out _);
+                if(!to.HasValue)return;
             }
             string destId=box?.Id??"";
             if(to.HasValue && keys.Length==1)
@@ -467,14 +470,14 @@ namespace Qige
                 var scroller=new ScrollViewer{Margin=new Thickness(4,header,4,5),Content=content,
                     HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,CanContentScroll=false};
                 int across=1,count=0;
-                double tw=1,th=box.List?27:box.Size==36?86:box.Size+46;
+                double tw=1,inset=0,th=box.List?27:GridSpacing.Y;
                 var icons=new List<Tuple<int,Border>>();
                 if(boxSlots!=null)
                     foreach(var slot in boxSlots)
                     {
                         count=Math.Max(count,slot.Index+1);
                         if(!owner.Live.TryGetValue(slot.Key,out var item))continue;
-                        var tile=Tile(item,80,th-1,box.List?17:box.Size==36?41:box.Size,box.List);
+                        var tile=Tile(item,box.List?80:GridSpacing.X-1,th-1,box.List?17:box.Size==36?41:box.Size,box.List);
                         icons.Add(Tuple.Create(slot.Index,tile));content.Children.Add(tile);
                     }
                 var hint=Ui.Text("拖入桌面图标",11.5,"#EFFFFFFF");
@@ -488,20 +491,20 @@ namespace Qige
                     double available=width-10;
                     if(content.Width!=available)
                     {
-                        double pitch=box.Size==36?CW:box.Size==46?92:65;
-                        across=box.List?1:Math.Max(1,(int)Math.Floor((width+BoxDrag.Gap)/pitch+.20));
-                        tw=available/across;
+                        across=box.List?1:Math.Max(1,(int)Math.Floor(available/GridSpacing.X+Box.Eps));
+                        tw=box.List?available:Math.Min(available,GridSpacing.X);
+                        inset=Math.Max(0,(available-across*tw)/2);
                         foreach(var icon in icons)
                         {
                             var tile=icon.Item2;tile.Width=tw-1;
-                            Canvas.SetLeft(tile,icon.Item1%across*tw);Canvas.SetTop(tile,icon.Item1/across*th);
+                            Canvas.SetLeft(tile,inset+icon.Item1%across*tw);Canvas.SetTop(tile,icon.Item1/across*th);
                         }
                         content.Width=available;
                     }
                     content.Height=Math.Max(height-header-9,Math.Ceiling((double)count/across)*th);
                     if(count==0){hint.Width=available;Canvas.SetTop(hint,Math.Max(0,content.Height/2-10));}
                 };
-                int Index(Point p)=>(int)(p.Y/th)*across+Math.Max(0,Math.Min(across-1,(int)(p.X/tw)));
+                int Index(Point p)=>(int)(p.Y/th)*across+Math.Max(0,Math.Min(across-1,(int)((p.X-inset)/tw)));
                 targets[box.Id]=pt=>{
                     var local=canvas.TranslatePoint(pt,content);
                     if(pt.Y-box.Y*CH<header+4 || local.Y<0 || local.X<0)return null;

@@ -7,7 +7,7 @@ try {
     $doc=$doc.Substring(0,$doc.IndexOf('## 构建与测试')) -replace '从源码运行时，先按文末的构建步骤生成 .*?。',''
     Copy-Item -LiteralPath '.\LICENSE' -Destination '.\dist\LICENSE' -Force
     $files=@('.\dist\QigeDesk.exe','.\dist\使用说明.md','.\dist\LICENSE')
-    $samples=[ordered]@{'preview.png'='预览.png';'monitor-settings.png'='任务栏设置.png';'inline-title.png'='格子改名.png';'drop-outline.png'='拖放提示.png'}
+    $samples=[ordered]@{'preview.png'='预览.png';'spacing-settings.png'='图标间距.png';'monitor-settings.png'='任务栏设置.png';'inline-title.png'='格子改名.png';'drop-outline.png'='拖放提示.png'}
     $imageDir=if($Headless){'.\docs'}else{'.\build'}
     foreach($sample in $samples.GetEnumerator()) {
         $dest=Join-Path '.\dist' $sample.Value

@@ -37,7 +37,7 @@ $zipHash=(Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowe
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive=[IO.Compression.ZipFile]::OpenRead($zip.FullName)
 try {
-    $expected=@('QigeDesk.exe','使用说明.md','LICENSE','预览.png','任务栏设置.png','格子改名.png','拖放提示.png')
+    $expected=@('QigeDesk.exe','使用说明.md','LICENSE','预览.png','图标间距.png','任务栏设置.png','格子改名.png','拖放提示.png')
     if(Compare-Object $expected @($archive.Entries.FullName) -CaseSensitive){throw '便携包内容不完整或包含意外文件'}
     foreach($entry in $archive.Entries){
         $stream=$entry.Open()

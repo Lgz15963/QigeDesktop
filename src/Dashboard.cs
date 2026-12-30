@@ -153,26 +153,30 @@ namespace Qige
             var root=new StackPanel{Margin=new Thickness(23,18,23,19)};
             var pages=new Grid{Margin=new Thickness(0,10,0,0)};
             var body=new StackPanel();
+            var spacing=new SpacingPage(manager);
             var taskbar=new MonitorPage(manager,w);
             var tabs=Ui.Row();
-            Button common=null,metrics=null;
-            void Tab(bool bar)
+            void Tab(FrameworkElement page)
             {
-                body.Visibility=bar?Visibility.Hidden:Visibility.Visible;
-                taskbar.Visibility=bar?Visibility.Visible:Visibility.Hidden;
-                foreach(var b in new[]{common,metrics})
+                foreach(Button b in tabs.Children)
                 {
-                    bool selected=bar==(b==metrics);
+                    bool selected=b.Tag==page;
+                    ((FrameworkElement)b.Tag).Visibility=selected?Visibility.Visible:Visibility.Hidden;
                     b.Background=selected?Ui.B("#E8EFFF"):Brushes.Transparent;
                     b.Foreground=Ui.B(selected?Ui.Blue:Ui.Muted);
                     b.FontWeight=selected?FontWeights.SemiBold:FontWeights.Normal;
                 }
             }
-            common=Ui.Btn("桌面整理",()=>Tab(false),"\uE80A","Flat");
-            metrics=Ui.Btn("任务栏监控",()=>Tab(true),"\uE9D9","Flat");
-            common.Width=metrics.Width=138;
-            tabs.Append(common);tabs.Append(metrics);
-            pages.Children.Add(body);pages.Children.Add(taskbar);Tab(false);
+            void AddPage(string label,string glyph,FrameworkElement page)
+            {
+                var button=Ui.Btn(label,()=>Tab(page),glyph,"Flat");
+                button.Width=138;button.Tag=page;
+                tabs.Append(button);pages.Children.Add(page);
+            }
+            AddPage("桌面整理","\uE80A",body);
+            AddPage("图标间距","\uECA5",spacing);
+            AddPage("任务栏监控","\uE9D9",taskbar);
+            Tab(body);
             root.Children.Add(tabs);root.Children.Add(pages);
             CheckBox Option(string label,bool on,string detail)
             {
@@ -195,12 +199,15 @@ namespace Qige
             footer.Children.Add(controls);
             controls.Append(Ui.Btn("取消",()=>w.Close(),null,"Flat"));
             controls.Append(Ui.Btn("保存",()=>{
+                var draft=spacing.Read();
+                if(draft==null){Tab(spacing);return;}
                 if(taskbar.Draft.Enabled && taskbar.Draft.Cells.All(c=>c==Metric.Empty))
-                {Tab(true);MessageBox.Show(w,"请至少选择一项数据，或者关闭任务栏监控。","任务栏监控");return;}
+                {Tab(taskbar);MessageBox.Show(w,"请至少选择一项数据，或者关闭任务栏监控。","任务栏监控");return;}
                 if(!manager.Demo)
                 {
                     bool beforeStartup=Integration.Startup,beforeVerb=Integration.Verb,old=manager.Data.GroupApps;
                     var prior=manager.Data.Monitor;
+                    var oldSpacing=manager.Data.Spacing;
                     bool oldRenderer=manager.Data.HardwareAcceleration;
                     try
                     {
@@ -208,17 +215,20 @@ namespace Qige
                         if((verb.IsChecked==true)!=beforeVerb)Integration.SetVerb(verb.IsChecked==true);
                         manager.Data.GroupApps=apps.IsChecked==true;manager.Data.Monitor=taskbar.Draft.Copy();
                         manager.Data.HardwareAcceleration=accelerated.IsChecked==true;
+                        manager.Data.Spacing=draft;
                         manager.Store.Write(manager.Data);
                     }
                     catch(Exception ex)
                     {
                         manager.Data.GroupApps=old;manager.Data.Monitor=prior;
                         manager.Data.HardwareAcceleration=oldRenderer;
+                        manager.Data.Spacing=oldSpacing;
                         try { if(Integration.Startup!=beforeStartup)Integration.SetStartup(beforeStartup);
                             if(Integration.Verb!=beforeVerb)Integration.SetVerb(beforeVerb); }catch(Exception err){Storage.Log(err);}
                         MessageBox.Show(w,ex.Message,"保存失败");return;
                     }
                     manager.Monitor?.Configure(manager.Data.Monitor);
+                    if(oldSpacing.Horizontal!=draft.Horizontal || oldSpacing.Vertical!=draft.Vertical)manager.ApplySpacing();
                 }
                 w.Close();manager.Note("设置已保存");
             },null,"Primary"));

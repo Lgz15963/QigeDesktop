@@ -35,7 +35,8 @@ namespace Qige
             {
                 pointer.X=p.X+grab.X;pointer.Y=p.Y+grab.Y;
                 var box=board.BoxAt(p);
-                if(box==null && (p.X<0 || p.Y<0 || p.X>=board.canvas.Width || p.Y>=board.Model.Rows*CH))
+                Rect rect=Rect.Empty;
+                if(box==null && !board.GridSpacing.Hit(p,board.page,out rect).HasValue)
                 {
                     if(Outline.Visibility!=Visibility.Collapsed)Outline.Visibility=Visibility.Collapsed;
                     target=Rect.Empty;
@@ -43,9 +44,8 @@ namespace Qige
                 }
                 if(Outline.Visibility!=Visibility.Visible)Outline.Visibility=Visibility.Visible;
                 var cw=board.CW;
-                var rect=box==null?
-                    new Rect(Math.Floor(p.X/cw)*cw+3,Math.Floor(p.Y/CH)*CH+3,cw-6,CH-6):
-                    new Rect(box.X*cw+BoxDrag.Gap/2,box.Y*CH+BoxDrag.Gap/2,box.W*cw-BoxDrag.Gap,
+                if(box==null)rect.Inflate(-3,-3);
+                else rect=new Rect(box.X*cw+BoxDrag.Gap/2,box.Y*CH+BoxDrag.Gap/2,box.W*cw-BoxDrag.Gap,
                              box.Collapsed?HeaderHeight+2:box.H*CH-BoxDrag.Gap);
                 if(rect==target)return;
                 target=rect;
