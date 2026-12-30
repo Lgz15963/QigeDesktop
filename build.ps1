@@ -1,4 +1,4 @@
-﻿param([switch]$Test, [switch]$TestOnly, [string]$Compiler)
+﻿param([switch]$Test, [switch]$TestOnly, [string]$Compiler, [switch]$Headless)
 $ErrorActionPreference='Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
@@ -14,6 +14,7 @@ try {
     if(!(Test-Path -LiteralPath 'assets\Qige.ico')){ & '.\tools\Icon.ps1' }
     $refs = @('mscorlib','System','System.Core','System.Drawing','System.Web.Extensions','System.Xml','System.Xaml','System.Windows.Forms','WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFramework','WPF\UIAutomationClient','WPF\UIAutomationTypes','Microsoft.CSharp')
     $options=@('/nologo','/noconfig','/nostdlib+','/langversion:latest','/codepage:65001','/platform:x64','/deterministic','/optimize+','/win32manifest:src\app.manifest','/win32icon:assets\Qige.ico','/resource:assets\Qige.ico,Qige.ico','/resource:src\Theme.xaml,Theme.xaml')
+    $options+='/resource:LICENSE,LICENSE'
     $options+=@($refs | ForEach-Object { "/reference:$fx\$_.dll" })
     $src=@(Get-ChildItem -LiteralPath src -Filter *.cs | ForEach-Object { $_.FullName })
     if(!$TestOnly) {
@@ -23,7 +24,8 @@ try {
     if($Test -or $TestOnly) {
         & $Compiler @options /define:QIGE_TEST /target:exe /main:Qige.Tests /out:build\Tests.exe @src tests\Tests.cs
         if($LASTEXITCODE -ne 0){ throw '测试编译失败' }
-        & '.\build\Tests.exe'
+        if($Headless) { & '.\build\Tests.exe' --headless }
+        else { & '.\build\Tests.exe' }
         if($LASTEXITCODE -ne 0){ throw '测试未通过' }
     }
     if(!$TestOnly) {

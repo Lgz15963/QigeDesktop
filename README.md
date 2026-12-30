@@ -1,6 +1,6 @@
 ﻿# 栖格桌面
 
-**[下载 Windows x64 便携包](https://github.com/Lgz15963/QigeDesktop/releases/latest/download/QigeDesktop-win-x64.zip)** · [版本说明](https://github.com/Lgz15963/QigeDesktop/releases/latest) · [MIT 许可证](LICENSE)
+**[直接下载 EXE](https://github.com/Lgz15963/QigeDesktop/releases/latest/download/QigeDesk.exe)** · [下载 Windows x64 便携包](https://github.com/Lgz15963/QigeDesktop/releases/latest/download/QigeDesktop-win-x64.zip) · [版本说明](https://github.com/Lgz15963/QigeDesktop/releases/latest) · [MIT 许可证](LICENSE)
 
 栖格桌面（QigeDesktop）把 Windows 桌面图标按用途收进格子。布局只显示在主屏，接入扩展屏时仍沿用原来的分组、顺序和空位。整理过程保留文件的原始路径。
 
@@ -15,7 +15,7 @@
 
 ## 运行环境
 
-支持 Windows 10 / 11 x64，需要 .NET Framework 4.8。将便携包解压到固定文件夹，双击 `QigeDesk.exe` 即可运行。无需安装服务或以管理员身份运行。从源码运行时，先按文末的构建步骤生成 `dist\QigeDesk.exe`。
+支持 Windows 10 / 11 x64，需要 .NET Framework 4.8。将单独下载的 EXE 保存到固定文件夹，或将便携包解压到该文件夹，双击 `QigeDesk.exe` 即可运行。无需安装服务或以管理员身份运行。从源码运行时，先按文末的构建步骤生成 `dist\QigeDesk.exe`。
 
 ## 第一次使用
 
@@ -88,11 +88,25 @@
 .\dist\QigeDesk.exe --demo
 ```
 
-- 运行 `.\package.ps1` 可重新构建、测试并在 `dist` 中生成带版本号的便携压缩包，内含程序、使用说明、示例图和 `LICENSE`。覆盖正在使用的程序前，先从系统托盘退出栖格桌面。发布到 GitHub Releases 时，附件名使用 `QigeDesktop-win-x64.zip`，以保持页首下载链接有效。
+- 运行 `.\package.ps1` 可重新构建、测试并在 `dist` 中生成带版本号的便携压缩包，内含程序、使用说明、示例图和 `LICENSE`。覆盖正在使用的程序前，先从系统托盘退出栖格桌面。
 - `--demo` 使用内置示例图标和背景，不加载真实布局，不能启用桌面。正常使用请直接运行 EXE。
 - 默认测试检查任务栏采样、位置计算、设置读写和预览。要验证实际挂载，可在栖格完全退出后设置 `$env:QIGE_BAR_SMOKE='1'` 再运行测试。它会短暂显示控件，保存控件区域截图到 `build\bar-live.png` 并卸载测试控件。
 - `tests\Tests.cs` 覆盖布局算法、持久化和备份、WPF 操作、右键命令生成、隔离注册表读写、模拟不同显示器偏移以及意外退出恢复。测试只读取真实桌面位置，隐藏与恢复测试使用独立的模拟窗口。实体显示器插拔、实际登录自启动和接管真实桌面需另外验证。
 - `src\Layout.cs` 定义布局规则，`ExplorerLayout.cs` 读取 Explorer 位置，`Desktop.cs` 管理主屏图层与恢复进程，`Board.cs` 同时用于预览和桌面，`Manager.cs` 处理托盘、文件变化和保存还原。
+
+## 自动打包发布
+
+将版本标签推送到 GitHub 时，[发布工作流](https://github.com/Lgz15963/QigeDesktop/actions/workflows/release.yml) 会在 Windows 上运行非交互测试，校验程序版本和压缩包内容，通过后发布 `QigeDesk.exe` 和 `QigeDesktop-win-x64.zip`。页首两个下载链接自动指向最新版。普通代码推送不会触发发布。
+
+发布前可将本版更新说明写入 `docs/releases/v主版本.次版本.修订号.md`，随代码提交。以下以新标签 `v1.1.4` 为例，在要发布的提交上执行。
+
+```powershell
+.\tools\Build-Release.ps1 -Tag v1.1.4
+git tag v1.1.4
+git push origin v1.1.4
+```
+
+本地命令会在 `build\release\v1.1.4` 中生成发布文件并运行完整测试。标签版本写入构建副本，不影响正在运行的程序。云端使用 `-Headless` 跳过需要交互式桌面的测试，便携包的示例图取自 `docs`。
 
 ## 资源占用测量
 

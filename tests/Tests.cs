@@ -646,7 +646,12 @@ namespace Qige
                     GC.KeepAlive(host);return 0; // Intentionally do not run Dispose.
                 }
                 string dir=Path.GetFullPath(Path.Combine("build","test-state",Guid.NewGuid().ToString("N")));
-                try {LayoutTests();RoundTrip(dir);IntegrationTest();UiTest(dir);}
+                try
+                {
+                    LayoutTests();RoundTrip(dir);IntegrationTest();
+                    if(args.Contains("--headless"))Console.WriteLine("SKIP  interactive Windows desktop tests (headless build)");
+                    else UiTest(dir);
+                }
                 finally
                 {
                     if(Directory.Exists(dir))

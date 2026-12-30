@@ -1,0 +1,39 @@
+name: 发布栖格桌面
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event.created && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: 检出版本标签
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 编译、运行非交互测试并校验发布文件
+        shell: powershell
+        run: .\tools\Build-Release.ps1 -Tag $env:GITHUB_REF_NAME -Headless
+
+      - name: 发布 EXE 和便携包
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $dir = Join-Path 'build/release' $tag
+          $title = '栖格桌面 ' + $tag.Substring(1)
+          gh release create $tag "$dir/QigeDesk.exe" "$dir/QigeDesktop-win-x64.zip" --repo $env:GITHUB_REPOSITORY --verify-tag --title $title --notes-file "$dir/notes.md" --latest
+          if ($LASTEXITCODE -ne 0) { throw '发布失败' }
