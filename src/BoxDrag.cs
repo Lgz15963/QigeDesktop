@@ -52,7 +52,7 @@ namespace Qige
             if(trailing)end+=shift;
         }
 
-        internal static Box Preview(Layout layout,Box start,Edge handle,double dx,double dy,bool snap)
+        internal static Box Preview(Layout layout,Box start,Edge handle,double dx,double dy,bool snap,IconGrid grid=null)
         {
             var box=start.Copy();
             if(start.Locked)return box;
@@ -61,9 +61,9 @@ namespace Qige
             bool move=handle==Edge.Move;
             bool left=(handle&Edge.Left)!=0,right=(handle&Edge.Right)!=0;
             bool top=(handle&Edge.Top)!=0,down=(handle&Edge.Bottom)!=0;
-            double cw=layout.CellWidth;
-            Axis(ref l,ref r,dx/cw,move||left,move||right,MinWidth/cw,layout.Columns,boxes,start.Id,false,snap?Magnet/cw:0);
-            Axis(ref t,ref bottom,dy/CellHeight,move||top,move||down,MinHeight/CellHeight,layout.Rows,boxes,start.Id,true,snap?Magnet/CellHeight:0);
+            double cw=grid?.CellWidth??layout.CellWidth,ch=grid?.CellHeight??CellHeight;
+            Axis(ref l,ref r,dx/cw,move||left,move||right,MinWidth/layout.CellWidth,layout.Columns,boxes,start.Id,false,snap?Magnet/cw:0);
+            Axis(ref t,ref bottom,dy/ch,move||top,move||down,MinHeight/CellHeight,layout.Rows,boxes,start.Id,true,snap?Magnet/ch:0);
 
             if(!move)
             {
@@ -86,7 +86,7 @@ namespace Qige
 
         // Allow dragging across a neighbor. On release prefer the nearest clear edge
         // instead of losing the whole movement or allowing one group to cover another.
-        internal static Box Finish(Layout layout,Box original,Box candidate,Edge handle)
+        internal static Box Finish(Layout layout,Box original,Box candidate,Edge handle,IconGrid grid=null)
         {
             if(original.Locked)return original;
             if(layout.Fits(candidate))return candidate;
@@ -102,7 +102,7 @@ namespace Qige
             double best=double.PositiveInfinity;
             foreach(double x in xs)foreach(double y in ys)
             {
-                double dx=(x-candidate.X)*layout.CellWidth,dy=(y-candidate.Y)*CellHeight;
+                double dx=(x-candidate.X)*(grid?.CellWidth??layout.CellWidth),dy=(y-candidate.Y)*(grid?.CellHeight??CellHeight);
                 double d=dx*dx+dy*dy;
                 if(d>=best)continue;
                 var probe=original.Copy();probe.X=x;probe.Y=y;

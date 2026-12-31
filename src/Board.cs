@@ -12,8 +12,9 @@ namespace Qige
     // Both the preview and the shell child render this surface. Positions are in grid units.
     internal sealed partial class Board : Grid
     {
-        double CW=>Model.CellWidth;
-        const double CH=BoxDrag.CellHeight,HeaderHeight=34;
+        double CW=>GridSpacing.CellWidth;
+        double CH=>GridSpacing.CellHeight;
+        const double HeaderHeight=34;
         static readonly string[] Tints={"#0C192B","#133C72","#075647","#54347F","#803532"};
         static readonly string[] TintNames={"墨灰","海蓝","松绿","藤紫","陶红"};
         static readonly Brush Highlight=Ui.B("#535498FF"), Hover=Ui.B("#2AFFFFFF"), SelectionBorder=Ui.B("#A6C3DAFF"),
@@ -150,8 +151,8 @@ namespace Qige
             cancelTransform?.Invoke();ClearRubber();EndDrag();targets.Clear();
             var m=Model;
             canvas.Children.Clear();tiles.Clear();
-            canvas.Width=m.Columns*CW;canvas.Height=m.Rows*CH;
             GridSpacing=new IconGrid(m,owner.Area,owner.Pitch);
+            canvas.Width=GridSpacing.Width;canvas.Height=GridSpacing.Height;
             if(desktop && owner.View.Hidden)
             {
                 selection.Clear();PaintSelection();pager.Children.Clear();
@@ -164,7 +165,7 @@ namespace Qige
             {
                 if(slot.BoxId=="")
                 {
-                    if(GridSpacing.Locate(slot.Index,page,out var r) && owner.Live.TryGetValue(slot.Key,out var entry))
+                    if(GridSpacing.Locate(slot,page,out var r) && owner.Live.TryGetValue(slot.Key,out var entry))
                     {
                         if(FreePlacement)r=OffsetBounds(r,slot.OffsetX,slot.OffsetY);
                         Put(canvas,Tile(entry,r.Width-4,r.Height-4,43*IconScale,false),r.X+2,r.Y+2);
@@ -347,7 +348,7 @@ namespace Qige
         }
         internal void MoveAt(string[] keys,Point p,ModifierKeys? modifiers=null)
         {
-            if(p.X<0 || p.Y<0 || p.X>=canvas.Width || p.Y>=Model.Rows*CH || keys.Length==0)return;
+            if(p.X<0 || p.Y<0 || p.X>=canvas.Width || p.Y>=canvas.Height || keys.Length==0)return;
             var folder=FileTarget(p);
             if(folder!=null && !keys.Contains(folder.Key,Layout.Keys))
             {
@@ -414,22 +415,36 @@ namespace Qige
         {
             var moved=new Rect(Math.Max(0,Math.Min(canvas.Width-cell.Width,cell.X+dx*cell.Width)),
                 Math.Max(0,Math.Min(canvas.Height-cell.Height,cell.Y+dy*cell.Height)),cell.Width,cell.Height);
-            if(Model.Boxes.Any(b=>moved.Left<b.Right*CW-Box.Eps && moved.Right>b.X*CW+Box.Eps &&
-                moved.Top<b.Bottom*CH-Box.Eps && moved.Bottom>b.Y*CH+Box.Eps))return cell;
-            return moved;
+            return GridSpacing.IsClear(moved)?moved:cell;
         }
-        internal Rect DragCell(Rect cell,Point point)
-            =>FreePlacement?OffsetBounds(cell,(point.X-cell.X)/cell.Width-.5,(point.Y-cell.Y)/cell.Height-.5):cell;
+        // Preview and mouse-up must agree, including the last partial strip.
+        int? LooseTarget(Point point,ICollection<string> keys,out Rect rect,out DesktopEdge edge)
+        {
+            var index=GridSpacing.Hit(point,page,keys,out rect,out edge);
+            if(index.HasValue && FreePlacement)
+            {
+                GridSpacing.Locate(index.Value,page,out var cell);
+                double dx=(point.X-cell.X)/cell.Width-.5,dy=(point.Y-cell.Y)/cell.Height-.5;
+                // A fallback to a neighbouring column/row must not move
+                // the rectangle back on top of the occupied slot.
+                if(point.X<cell.Left || point.X>=cell.Right)dx=(rect.X-cell.X)/cell.Width;
+                if(point.Y<cell.Top || point.Y>=cell.Bottom)dy=(rect.Y-cell.Y)/cell.Height;
+                rect=OffsetBounds(cell,dx,dy);
+                edge=DesktopEdge.None;
+            }
+            return index;
+        }
         void Relocate(string[] keys,Box box,int? to,Point p)
         {
             double dx=0,dy=0;
+            DesktopEdge edge=DesktopEdge.None;
             if(box==null)
             {
-                to=GridSpacing.Hit(p,page,out var cell);
+                to=LooseTarget(p,keys,out var moved,out edge);
                 if(!to.HasValue)return;
                 if(FreePlacement)
                 {
-                    var moved=DragCell(cell,p);
+                    GridSpacing.Locate(to.Value,page,out var cell);
                     dx=(moved.X-cell.X)/cell.Width;dy=(moved.Y-cell.Y)/cell.Height;
                 }
             }
@@ -438,7 +453,8 @@ namespace Qige
             {
                 var source=Model.Find(keys[0]);
                 if(source!=null && source.BoxId==destId && source.Index==to.Value && (box==null || !box.Collapsed) &&
-                    (box!=null || !FreePlacement || (source.OffsetX==dx && source.OffsetY==dy)))return;
+                    (box!=null || (source.Edge==edge && (!FreePlacement ||
+                        (Math.Abs(source.OffsetX-dx)<Box.Eps && Math.Abs(source.OffsetY-dy)<Box.Eps)))))return;
             }
             if(box!=null && to.HasValue)
             {
@@ -447,17 +463,22 @@ namespace Qige
                 if(occupied && keys.Any(k=>Model.Find(k)?.BoxId!=box.Id))to=null;
             }
             if(box!=null)scroll.Remove(box.Id);
-            bool arrange=owner.View.Auto && box==null && keys.All(k=>Model.Find(k)?.BoxId=="");
+            // An explicit drop in the extra work area must survive both the
+            // loose-icon reorder and the automatic packing when leaving a box.
+            bool edgeDrop=box==null && (edge!=DesktopEdge.None || GridSpacing.InExtendedArea(p));
+            bool arrange=owner.View.Auto && box==null && !edgeDrop && keys.All(k=>Model.Find(k)?.BoxId=="");
             owner.Change(m=>{
                 m.Move(keys,destId,to);
-                if(box==null && FreePlacement)
+                if(box==null && (FreePlacement || edge!=DesktopEdge.None))
                     foreach(string key in keys)
                     {
                         var slot=m.Find(key);
-                        if(slot!=null && slot.BoxId==""){slot.OffsetX=dx;slot.OffsetY=dy;}
+                        if(slot==null || slot.BoxId!="")continue;
+                        slot.OffsetX=dx;slot.OffsetY=dy;
+                        if(slot.Index==to)slot.Edge=edge;
                     }
                 if(arrange)m.ArrangeLoose(owner.Live);
-            });
+            },preservePositions:!edgeDrop);
         }
 
         internal CommandItem[] BackgroundCommands(Point p)
@@ -543,6 +564,7 @@ namespace Qige
         internal sealed class BoxFrame : Border
         {
             readonly Manager manager;
+            readonly IconGrid grid;
             readonly TranslateTransform offset=new TranslateTransform();
             internal readonly Box Original;
             internal Grid Header;
@@ -550,11 +572,12 @@ namespace Qige
             internal Action<Box> Display;
             internal Box Pending { get; private set; }
             static readonly Brush Valid=Ui.B("#B2FFFFFF"),Conflict=Ui.B("#EFFFBB89");
-            internal BoxFrame(Manager manager,Box box){this.manager=manager;Original=box;RenderTransform=offset;}
+            internal BoxFrame(Manager manager,Box box,IconGrid grid)
+            {this.manager=manager;this.grid=grid;Original=box;RenderTransform=offset;}
             internal Box Preview(Edge edge,Vector delta,bool snap)
             {
                 var layout=manager.Data.Current;
-                var candidate=BoxDrag.Preview(layout,Original,edge,delta.X,delta.Y,snap);
+                var candidate=BoxDrag.Preview(layout,Original,edge,delta.X,delta.Y,snap,grid);
                 if(Pending==null)
                 {
                     Panel.SetZIndex(this,100);
@@ -564,8 +587,8 @@ namespace Qige
                     return Pending;
                 Pending=candidate;
                 BorderBrush=layout.Fits(Pending)?Valid:Conflict;
-                offset.X=(Pending.X-Original.X)*layout.CellWidth;
-                offset.Y=(Pending.Y-Original.Y)*CH;
+                offset.X=(Pending.X-Original.X)*grid.CellWidth;
+                offset.Y=(Pending.Y-Original.Y)*grid.CellHeight;
                 if(edge!=Edge.Move)Display(Pending);
                 return Pending;
             }
@@ -579,7 +602,7 @@ namespace Qige
             internal void Commit(Edge edge,Box next)
             {
                 if(next==null || !manager.Data.Current.Boxes.Contains(Original))return;
-                var dest=BoxDrag.Finish(manager.Data.Current,Original,next,edge);
+                var dest=BoxDrag.Finish(manager.Data.Current,Original,next,edge,grid);
                 if(Math.Abs(dest.X-Original.X)+Math.Abs(dest.Y-Original.Y)+Math.Abs(dest.W-Original.W)+Math.Abs(dest.H-Original.H)<Box.Eps)return;
                 manager.Change(m=>m.Reshape(Original,dest.X,dest.Y,dest.W,dest.H));
             }
@@ -588,7 +611,7 @@ namespace Qige
         {
             const double header=HeaderHeight;
             string boxId=box.Id;
-            var frame=new BoxFrame(owner,box){Background=BoxBrush(box),BorderBrush=Brushes.Transparent,
+            var frame=new BoxFrame(owner,box,GridSpacing){Background=BoxBrush(box),BorderBrush=Brushes.Transparent,
                 BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(3),ClipToBounds=true};
             var inner=new Grid();frame.Child=inner;
             var bar=new Grid{Height=header,VerticalAlignment=VerticalAlignment.Top,Background=Brushes.Transparent};

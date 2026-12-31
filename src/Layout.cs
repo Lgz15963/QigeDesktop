@@ -61,6 +61,9 @@ namespace Qige
         internal bool Covers(int col,int row) => X<col+1-Eps && Right>col+Eps && Y<row+1-Eps && Bottom>row+Eps;
         internal bool Intersects(Box b) => X<b.Right-Eps && b.X<Right-Eps && Y<b.Bottom-Eps && b.Y<Bottom-Eps;
     }
+    [Flags]
+    public enum DesktopEdge { None=0, Right=1, Bottom=2 }
+
     public sealed class Slot
     {
         public string Key { get; set; }
@@ -69,6 +72,10 @@ namespace Qige
         // Relative offsets for loose icons, only used when Windows grid snapping is off.
         public double OffsetX { get; set; }
         public double OffsetY { get; set; }
+        // Explicit drops into the remaining strip use the last complete cell.
+        // Store the edge, never the number of pixels left on a particular screen.
+        public DesktopEdge Edge { get; set; }
+        internal void ResetPlacement(){OffsetX=OffsetY=0;Edge=DesktopEdge.None;}
         public Slot Copy() => (Slot)MemberwiseClone();
     }
 
@@ -125,6 +132,7 @@ namespace Qige
             foreach (Slot slot in Slots)
                 if (slot==null || string.IsNullOrEmpty(slot.Key) || !keys.Add(slot.Key) || !ids.Contains(slot.BoxId) ||
                     !(Math.Abs(slot.OffsetX)<=1 && Math.Abs(slot.OffsetY)<=1) ||
+                    (slot.Edge&~(DesktopEdge.Right|DesktopEdge.Bottom))!=0 ||
                     slot.Index<0 || slot.Index>5000000 || (slot.BoxId=="" && !Clear(slot.Index)) ||
                     !used.Add(Tuple.Create(slot.BoxId,slot.Index))) throw new InvalidDataException("图标位置无效或重复");
         }
@@ -185,11 +193,11 @@ namespace Qige
             if (target.HasValue && items.Count==1)
             {
                 var source=Find(items[0]);
-                source.OffsetX=source.OffsetY=0;
+                source.ResetPlacement();
                 var swap=Slots.FirstOrDefault(s=>s.BoxId==group && s.Index==target.Value);
                 if(swap!=null)
                 {
-                    if(swap.BoxId==source.BoxId) { swap.Index=source.Index;source.Index=target.Value;swap.OffsetX=swap.OffsetY=0; }
+                    if(swap.BoxId==source.BoxId) { swap.Index=source.Index;source.Index=target.Value;swap.ResetPlacement(); }
                     else Place(items,group,group==""?target.Value:0);
                 }
                 else { source.BoxId=group; source.Index=target.Value; }
@@ -201,7 +209,9 @@ namespace Qige
         // Keep every group and every absent file pinned. Only repack visible loose items.
         internal void ArrangeLoose(Dictionary<string,Entry> live,Dictionary<string,int> order=null)
         {
-            var keys=Slots.Where(s=>s.BoxId=="" && live.ContainsKey(s.Key))
+            // Keep explicit edge drops through routine automatic packing. A new
+            // Explorer sort/auto-arrange command supplies an order and resets them.
+            var keys=Slots.Where(s=>s.BoxId=="" && live.ContainsKey(s.Key) && (order!=null || s.Edge==DesktopEdge.None))
                 .OrderBy(s=>order!=null && order.TryGetValue(live[s.Key].Path,out int i)?i:int.MaxValue)
                 .ThenBy(s=>s.Index).Select(s=>s.Key).ToArray();
             Place(keys,"");

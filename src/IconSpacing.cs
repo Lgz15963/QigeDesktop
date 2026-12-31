@@ -27,25 +27,31 @@ namespace Qige
     // and missing slots, always remains available for restoring or undoing an edit.
     internal sealed class IconGrid
     {
-        internal readonly double X,Y,Scale;
+        internal readonly double X,Y,Scale,Width,Height,CellWidth,CellHeight;
         internal readonly int PageCount;
         readonly Layout layout;
         readonly int[] saved,savedRank,visible,visibleRank;
         readonly int columns,rows,unpagedCapacity;
         readonly double dx,dy;
+        readonly Rect pager=Rect.Empty;
+        Dictionary<int,string> occupants;
 
         internal IconGrid(Layout model,MonitorArea area,Size pixels):this(model,area,pixels,null){}
         IconGrid(Layout model,MonitorArea area,Size pixels,bool? keepPages)
         {
             layout=model;
-            double width=model.Columns*model.CellWidth,height=model.Rows*BoxDrag.CellHeight;
-            Scale=Math.Min(area.Width/width,area.Height/height);
+            // The Viewbox scales glyphs uniformly. Expand its logical extent on
+            // the longer axis, so its hit surface has exactly the work area's
+            // aspect ratio. Map fence coordinates independently on each axis.
+            Scale=Math.Min(area.Width/(model.Columns*model.CellWidth),area.Height/(model.Rows*BoxDrag.CellHeight));
+            Width=area.Width/Scale;Height=area.Height/Scale;
+            CellWidth=Width/model.Columns;CellHeight=Height/model.Rows;
             // Keep a drawable hit target even on a much larger monitor than the
             // one on which the original layout was created.
             X=Math.Max(14,pixels.Width/Scale);Y=Math.Max(20,pixels.Height/Scale);
             dx=X;dy=Y;
-            columns=(int)Math.Floor(width/dx+Box.Eps);
-            rows=(int)Math.Floor(height/dy+Box.Eps);
+            columns=(int)Math.Floor(Width/dx+Box.Eps);
+            rows=(int)Math.Floor(Height/dy+Box.Eps);
 
             saved=Enumerable.Range(0,model.Capacity).Where(model.Clear).ToArray();
             savedRank=new int[model.Capacity];
@@ -55,17 +61,12 @@ namespace Qige
             for(int col=0;col<columns;col++)
                 for(int row=0;row<rows;row++)
                 {
-                    bool covered=false;
-                    foreach(var b in model.Boxes)
-                        if(col*dx<b.Right*model.CellWidth-Box.Eps && (col+1)*dx>b.X*model.CellWidth+Box.Eps &&
-                           row*dy<b.Bottom*BoxDrag.CellHeight-Box.Eps && (row+1)*dy>b.Y*BoxDrag.CellHeight+Box.Eps)
-                        {covered=true;break;}
-                    if(!covered)free.Add(col*rows+row);
+                    if(IsClear(new Rect(col*dx,row*dy,dx,dy)))free.Add(col*rows+row);
                 }
             // A very narrow strip between locked boxes may fit only the original cells.
             if(free.Count==0)
             {
-                columns=model.Columns;rows=model.Rows;dx=model.CellWidth;dy=BoxDrag.CellHeight;
+                columns=model.Columns;rows=model.Rows;dx=CellWidth;dy=CellHeight;
                 free.AddRange(saved);
             }
             // The pager floats at the lower left. Reserve its footprint only when
@@ -77,8 +78,12 @@ namespace Qige
             if(paged)
             {
                 double dip=area.Dpi/96.0/Scale;
-                var remaining=free.Where(cell=>cell/rows*dx>=150*dip || (cell%rows+1)*dy<=height-42*dip).ToList();
-                if(remaining.Count>0)free=remaining;
+                var remaining=free.Where(cell=>cell/rows*dx>=150*dip || (cell%rows+1)*dy<=Height-42*dip).ToList();
+                if(remaining.Count>0)
+                {
+                    free=remaining;
+                    pager=new Rect(0,Height-42*dip,150*dip,42*dip);
+                }
             }
             visibleRank=Enumerable.Repeat(-1,columns*rows).ToArray();
             visible=free.ToArray();
@@ -140,7 +145,7 @@ namespace Qige
                             if(index<=5000000)
                             {
                                 slot.Index=(int)index;
-                                slot.OffsetX=old.OffsetX;slot.OffsetY=old.OffsetY;
+                                slot.OffsetX=old.OffsetX;slot.OffsetY=old.OffsetY;slot.Edge=old.Edge;
                                 occupied.Add((int)place);last=Math.Max(last,(int)place);
                                 continue;
                             }
@@ -154,7 +159,7 @@ namespace Qige
                 {
                     while(occupied.Contains(next))next++;
                     slot.Index=(int)target.IndexAt(next);
-                    slot.OffsetX=slot.OffsetY=0;
+                    slot.ResetPlacement();
                     last=Math.Max(last,next++);
                 }
                 // If the last page disappeared, account for the cells previously
@@ -167,23 +172,88 @@ namespace Qige
         int Rank(int index)=>index/layout.Capacity*saved.Length+savedRank[index%layout.Capacity];
         long IndexAt(long rank)=>rank/saved.Length*layout.Capacity+saved[rank%saved.Length];
         Rect Bounds(int cell)=>new Rect(cell/rows*dx,cell%rows*dy,dx,dy);
+        internal bool InExtendedArea(Point point)=>
+            point.X>=layout.Columns*layout.CellWidth || point.Y>=layout.Rows*BoxDrag.CellHeight;
+        internal bool IsClear(Rect rect)
+        {
+            if(!pager.IsEmpty && rect.Left<pager.Right-Box.Eps && rect.Bottom>pager.Top+Box.Eps)return false;
+            foreach(var b in layout.Boxes)
+                if(rect.Left<b.Right*CellWidth-Box.Eps && rect.Right>b.X*CellWidth+Box.Eps &&
+                   rect.Top<b.Bottom*CellHeight-Box.Eps && rect.Bottom>b.Y*CellHeight+Box.Eps)return false;
+            return true;
+        }
+        Rect AtEdge(Rect cell,DesktopEdge edge)
+        {
+            // An anchor is dormant if another monitor maps the same index
+            // to an interior cell. Never pull it across other rows or columns.
+            if((edge&DesktopEdge.Right)!=0 && cell.Right>=columns*dx-Box.Eps)cell.X=Width-cell.Width;
+            if((edge&DesktopEdge.Bottom)!=0 && cell.Bottom>=rows*dy-Box.Eps)cell.Y=Height-cell.Height;
+            return cell;
+        }
         internal bool Locate(int index,int page,out Rect rect)
         {
             int rank=Rank(index);
             rect=Bounds(visible[rank%visible.Length]);
             return rank/visible.Length==page;
         }
-        internal int? Hit(Point point,int page,out Rect rect)
+        internal bool Locate(Slot slot,int page,out Rect rect)
+        {
+            if(!Locate(slot.Index,page,out rect))return false;
+            if(slot.Edge!=DesktopEdge.None)
+            {
+                var anchored=AtEdge(rect,slot.Edge);
+                if(IsClear(anchored))rect=anchored;
+            }
+            return true;
+        }
+        internal int? Hit(Point point,int page,out Rect rect)=>Hit(point,page,null,out rect,out _);
+        internal int? Hit(Point point,int page,ICollection<string> moving,out Rect rect,out DesktopEdge edge)
+        {
+            rect=Rect.Empty;edge=DesktopEdge.None;
+            if(point.X<0 || point.Y<0 || point.X>=Width || point.Y>=Height || pager.Contains(point))return null;
+            int col=Math.Min(columns-1,(int)(point.X/dx)),row=Math.Min(rows-1,(int)(point.Y/dy));
+            // The final device pixel is reachable even when the pitch divides
+            // the work area exactly (or the division rounded by a fraction).
+            if(point.X>=Math.Min(columns*dx,Width-1/Scale)-Box.Eps)edge|=DesktopEdge.Right;
+            if(point.Y>=Math.Min(rows*dy,Height-1/Scale)-Box.Eps)edge|=DesktopEdge.Bottom;
+            int cell=col*rows+row;
+            if(edge==DesktopEdge.None)return TryCell(cell,page,edge,null,out rect);
+            // The strip is not a second, overlapping row. If the last slot is
+            // occupied, find a free slot along that edge instead of swapping
+            // with a file that wasn't under the pointer.
+            int? at=TryCell(cell,page,edge,moving,out rect);
+            if(at.HasValue || moving==null)return at;
+            bool bottom=(edge&DesktopEdge.Bottom)!=0;
+            int length=bottom?columns:rows,step=bottom?rows:1,origin=bottom?col:row;
+            edge=bottom?DesktopEdge.Bottom:DesktopEdge.Right;
+            for(int d=1;d<length;d++)
+            {
+                if(origin>=d)at=TryCell(cell-d*step,page,edge,moving,out rect);
+                if(!at.HasValue && origin+d<length)at=TryCell(cell+d*step,page,edge,moving,out rect);
+                if(at.HasValue)return at;
+            }
+            return null;
+        }
+        int? TryCell(int cell,int page,DesktopEdge edge,ICollection<string> moving,out Rect rect)
         {
             rect=Rect.Empty;
-            if(point.X<0 || point.Y<0 || point.X>=layout.Columns*layout.CellWidth ||
-               point.Y>=layout.Rows*BoxDrag.CellHeight)return null;
-            int cell=Math.Min(columns-1,(int)(point.X/dx))*rows+Math.Min(rows-1,(int)(point.Y/dy));
             int rank=visibleRank[cell];
             if(rank<0)return null;
-            rect=Bounds(cell);
             long index=IndexAt(rank+(long)page*visible.Length);
-            return index<=5000000?(int?)index:null;
+            if(index>5000000)return null;
+            var bounds=Bounds(cell);
+            if(edge!=DesktopEdge.None)
+            {
+                bounds=AtEdge(bounds,edge);
+                if(!IsClear(bounds))return null;
+                if(moving!=null)
+                {
+                    if(occupants==null)occupants=layout.Slots.Where(s=>s.BoxId=="").ToDictionary(s=>s.Index,s=>s.Key);
+                    if(occupants.TryGetValue((int)index,out var key) && !moving.Contains(key))return null;
+                }
+            }
+            rect=bounds;
+            return (int)index;
         }
     }
 }

@@ -43,7 +43,8 @@ namespace Qige
 
             internal void Move(Point p)
             {
-                pointer.X=p.X+grab.X;pointer.Y=p.Y+grab.Y;
+                pointer.X=Math.Max(0,Math.Min(p.X+grab.X,board.canvas.Width-Icon.Width));
+                pointer.Y=Math.Max(0,Math.Min(p.Y+grab.Y,board.canvas.Height-Icon.Height));
                 var folder=board.FileTarget(p);
                 if(folder!=null && board.selection.Contains(folder.Key))folder=null;
                 var keys=Keyboard.Modifiers;
@@ -72,7 +73,7 @@ namespace Qige
                 }
                 var box=board.BoxAt(p);
                 Rect rect=Rect.Empty;
-                if(folder==null && box==null && !board.GridSpacing.Hit(p,board.page,out rect).HasValue)
+                if(folder==null && box==null && !board.LooseTarget(p,board.selection,out rect,out _).HasValue)
                 {
                     if(Outline.Visibility!=Visibility.Collapsed)Outline.Visibility=Visibility.Collapsed;
                     target=Rect.Empty;
@@ -81,9 +82,9 @@ namespace Qige
                 if(Outline.Visibility!=Visibility.Visible)Outline.Visibility=Visibility.Visible;
                 var cw=board.CW;
                 if(folder!=null)rect=board.TargetBounds(folder);
-                else if(box==null){rect=board.DragCell(rect,p);rect.Inflate(-3,-3);}
-                else rect=new Rect(box.X*cw+BoxDrag.Gap/2,box.Y*CH+BoxDrag.Gap/2,box.W*cw-BoxDrag.Gap,
-                             box.Collapsed?HeaderHeight+2:box.H*CH-BoxDrag.Gap);
+                else if(box==null)rect.Inflate(-3,-3);
+                else rect=new Rect(box.X*cw+BoxDrag.Gap/2,box.Y*board.CH+BoxDrag.Gap/2,box.W*cw-BoxDrag.Gap,
+                             box.Collapsed?HeaderHeight+2:box.H*board.CH-BoxDrag.Gap);
                 if(rect==target)return;
                 target=rect;
                 position.X=rect.X;position.Y=rect.Y;
