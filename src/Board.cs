@@ -47,7 +47,9 @@ namespace Qige
         ItemDrag itemDrag;
         Vector iconOffset;
         double iconSize;
-        double IconScale=>Math.Max(.35,Math.Min(4,owner.View.Size/48.0));
+        // Explorer returns icon size in DIPs. The Viewbox scale depends on the
+        // saved layout and need not be equal to the primary monitor's DPI scale.
+        double NativeIconSize=>Math.Round(owner.View.Size*owner.Area.Dpi/96.0,MidpointRounding.AwayFromZero)/GridSpacing.Scale;
         bool FreePlacement=>!owner.View.Align && !owner.View.Auto;
         HashSet<string> initial;
         internal Board(Manager owner,bool desktop=false)
@@ -151,7 +153,7 @@ namespace Qige
             cancelTransform?.Invoke();ClearRubber();EndDrag();targets.Clear();
             var m=Model;
             canvas.Children.Clear();tiles.Clear();
-            GridSpacing=new IconGrid(m,owner.Area,owner.Pitch);
+            GridSpacing=new IconGrid(m,owner.Area,owner.Pitch,owner.View.Auto);
             canvas.Width=GridSpacing.Width;canvas.Height=GridSpacing.Height;
             if(desktop && owner.View.Hidden)
             {
@@ -168,7 +170,7 @@ namespace Qige
                     if(GridSpacing.Locate(slot,page,out var r) && owner.Live.TryGetValue(slot.Key,out var entry))
                     {
                         if(FreePlacement)r=OffsetBounds(r,slot.OffsetX,slot.OffsetY);
-                        Put(canvas,Tile(entry,r.Width-4,r.Height-4,43*IconScale,false),r.X+2,r.Y+2);
+                        Put(canvas,Tile(entry,r.Width-4,r.Height-4,NativeIconSize,false),r.X+2,r.Y+2);
                     }
                 }
                 else
@@ -242,7 +244,14 @@ namespace Qige
         Border Tile(Entry entry,double w,double h,double size,bool list)
         {
             double factor=list?1:Math.Min(1,Math.Min(w/48,h/69));
-            if(!list)size=Math.Min(size*factor,Math.Min(w-4,h-28*factor));
+            if(!list)
+            {
+                // A compact user-defined pitch may require a smaller icon. Never
+                // scale down a native icon merely because the layout is zoomed.
+                double unit=owner.Area.Dpi/96.0/GridSpacing.Scale;
+                size=Math.Min(size,Math.Min(w-4,h-28*Math.Min(factor,unit)));
+                if(h-size<41*factor+2)factor=Math.Min(factor,unit);
+            }
             var tile=new Border{Tag=entry,Width=w,Height=h,CornerRadius=new CornerRadius(5),BorderThickness=new Thickness(1),
                 Background=Brushes.Transparent,ToolTip=entry.Label+"\n"+entry.Path,ClipToBounds=true};
             var body=new StackPanel{Orientation=list?Orientation.Horizontal:Orientation.Vertical,
@@ -659,14 +668,15 @@ namespace Qige
                     HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,CanContentScroll=false};
                 content.MouseLeftButtonDown+=(s,e)=>BeginSelection(e,boxId,scroller);
                 int across=1,count=0;
-                double tw=1,inset=0,th=box.List?27:GridSpacing.Y;
+                double tw=1,inset=0,pitch=box.List?27:GridSpacing.Y,th=pitch;
+                double imageSize=box.List?17:NativeIconSize*(box.Size==28?2.0/3:box.Size==46?4.0/3:1);
                 var icons=new List<Tuple<int,Border>>();
                 if(boxSlots!=null)
                     foreach(var slot in boxSlots)
                     {
                         count=Math.Max(count,slot.Index+1);
                         if(!owner.Live.TryGetValue(slot.Key,out var item))continue;
-                        var tile=Tile(item,box.List?80:GridSpacing.X-1,th-1,box.List?17:(box.Size==36?41:box.Size)*IconScale,box.List);
+                        var tile=Tile(item,box.List?80:GridSpacing.X-1,th-1,imageSize,box.List);
                         icons.Add(Tuple.Create(slot.Index,tile));content.Children.Add(tile);
                     }
                 var hint=Ui.Text("拖入桌面图标",11.5,"#EFFFFFFF");
@@ -677,20 +687,30 @@ namespace Qige
                 }
                 // Reposition the existing visuals on every size change. No disk I/O or icon reload in a drag.
                 reflow=(width,height)=>{
-                    double available=width-10;
-                    if(content.Width!=available)
+                    double available=width-10,room=height-header-9;
+                    across=box.List?1:Math.Max(1,(int)Math.Floor(available/GridSpacing.X+Box.Eps));
+                    double previous=th;
+                    th=pitch;
+                    // Only the inside of an icon group may fit an extra row.
+                    // Reserve both caption lines and all frame and label insets.
+                    if(!box.List && owner.Data.Spacing.Vertical==0)
                     {
-                        across=box.List?1:Math.Max(1,(int)Math.Floor(available/GridSpacing.X+Box.Eps));
+                        int rows=(int)Math.Floor(room/pitch+Box.Eps);
+                        double fitted=room/(rows+1);
+                        if(count>rows*across && fitted>=imageSize+44)th=fitted;
+                    }
+                    if(content.Width!=available || previous!=th)
+                    {
                         tw=box.List?available:Math.Min(available,GridSpacing.X);
                         inset=Math.Max(0,(available-across*tw)/2);
                         foreach(var icon in icons)
                         {
-                            var tile=icon.Item2;tile.Width=tw-1;
+                            var tile=icon.Item2;tile.Width=tw-1;tile.Height=th-1;
                             Canvas.SetLeft(tile,inset+icon.Item1%across*tw);Canvas.SetTop(tile,icon.Item1/across*th);
                         }
                         content.Width=available;
                     }
-                    content.Height=Math.Max(height-header-9,Math.Ceiling((double)count/across)*th);
+                    content.Height=Math.Max(room,Math.Ceiling((double)count/across)*th);
                     if(count==0){hint.Width=available;Canvas.SetTop(hint,Math.Max(0,content.Height/2-10));}
                 };
                 int Index(Point p)=>(int)(p.Y/th)*across+Math.Max(0,Math.Min(across-1,(int)((p.X-inset)/tw)));

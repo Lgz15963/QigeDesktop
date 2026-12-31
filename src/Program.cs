@@ -10,7 +10,7 @@ using System.Windows;
 [assembly:AssemblyTitle("栖格桌面")]
 [assembly:AssemblyProduct("栖格桌面")]
 [assembly:AssemblyDescription("主屏桌面管理与布局还原")]
-[assembly:AssemblyVersion("1.2.6.0")]
+[assembly:AssemblyVersion("1.2.7.0")]
 [assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace Qige

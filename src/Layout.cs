@@ -140,8 +140,7 @@ namespace Qige
         internal int Reconcile(IEnumerable<Entry> live)
         {
             var known=new HashSet<string>(Slots.Select(s=>s.Key),Keys);
-            var extra=live.Where(e=>known.Add(e.Key)).OrderBy(e=>e.Kind).ThenBy(e=>e.Label,StringComparer.CurrentCultureIgnoreCase)
-                          .ThenBy(e=>e.Key,Keys).Select(e=>e.Key).ToList();
+            var extra=live.Where(e=>known.Add(e.Key)).Select(e=>e.Key).ToList();
             // An absent file keeps its slot, including empty locations inside a box.
             Place(extra,"");
             return extra.Count;
@@ -298,16 +297,15 @@ namespace Qige
             if(!Boxes.Remove(box))return;
             Place(Slots.Where(s=>s.BoxId==box.Id).OrderBy(s=>s.Index).Select(s=>s.Key),"");
         }
-        // Keep manual boxes, locked groups and their members. An explicit organize operation
-        // can repack present items, while preserving all missing identities and their slots.
+        // Only sort the contents of automatic groups. An item that stays on
+        // the desktop keeps its slot, including manual offsets and edge drops.
         internal void Organize(IEnumerable<Entry> live,bool groupApps)
         {
             var entries=live.ToDictionary(e=>e.Key,Keys);
-            var movable=new HashSet<string>(Boxes.Where(b=>b.Category!=null&&!b.Locked).Select(b=>b.Id)){""};
+            var movable=new HashSet<string>(Boxes.Where(b=>b.Category!=null&&!b.Locked).Select(b=>b.Id));
             Slots.RemoveAll(s=>movable.Contains(s.BoxId) && entries.ContainsKey(s.Key));
-            var retained=new HashSet<string>(Slots.Select(s=>s.Key),Keys);
-            var todo=entries.Values.Where(e=>!retained.Contains(e.Key)).OrderBy(e=>e.Kind)
-                .ThenBy(e=>e.Label,StringComparer.CurrentCultureIgnoreCase).ThenBy(e=>e.Key,Keys).ToList();
+            var retained=new HashSet<string>(Slots.Where(s=>s.BoxId!="").Select(s=>s.Key),Keys);
+            var todo=entries.Values.Where(e=>!retained.Contains(e.Key)).ToList();
             var titles=new Dictionary<Kind,string> {
                 { Kind.Folder,"我的文件夹" }, { Kind.Document,"文档" }, { Kind.Media,"图片与影音" },
                 { Kind.Archive,"压缩包与安装包" }, { Kind.Other,"其他文件" } };
@@ -316,7 +314,8 @@ namespace Qige
                 if(!titles.Keys.Any(k=>k.ToString()==b.Category && todo.Any(e=>e.Kind==k))) Boxes.Remove(b);
             foreach(var pair in titles)
             {
-                var batch=todo.Where(e=>e.Kind==pair.Key).Select(e=>e.Key).ToList();
+                var batch=todo.Where(e=>e.Kind==pair.Key).OrderBy(e=>e.Label,StringComparer.CurrentCultureIgnoreCase)
+                    .ThenBy(e=>e.Key,Keys).Select(e=>e.Key).ToList();
                 if(batch.Count==0)continue;
                 var box=Boxes.FirstOrDefault(b=>b.Category==pair.Key.ToString());
                 if(box==null)
@@ -331,7 +330,7 @@ namespace Qige
                 Place(batch,box.Id);
                 todo.RemoveAll(e=>e.Kind==pair.Key);
             }
-            Place(todo.Select(e=>e.Key),"");
+            Reconcile(todo);
             Validate();
         }
     }

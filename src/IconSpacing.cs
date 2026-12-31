@@ -36,8 +36,7 @@ namespace Qige
         readonly Rect pager=Rect.Empty;
         Dictionary<int,string> occupants;
 
-        internal IconGrid(Layout model,MonitorArea area,Size pixels):this(model,area,pixels,null){}
-        IconGrid(Layout model,MonitorArea area,Size pixels,bool? keepPages)
+        internal IconGrid(Layout model,MonitorArea area,Size pixels,bool autoArrange=false,bool? keepPages=null)
         {
             layout=model;
             // The Viewbox scales glyphs uniformly. Expand its logical extent on
@@ -87,7 +86,9 @@ namespace Qige
             }
             visibleRank=Enumerable.Repeat(-1,columns*rows).ToArray();
             visible=free.ToArray();
-            if(columns>=model.Columns && rows>=model.Rows && free.Count>=saved.Length)
+            // With Explorer auto-arrange, a taller screen must use every full
+            // Windows row before wrapping. Manual layouts keep their addresses.
+            if(!(autoArrange && rows>model.Rows) && columns>=model.Columns && rows>=model.Rows && free.Count>=saved.Length)
             {
                 // Keep original row/column addresses where possible. Use newly
                 // available cells for displaced indices, then for further pages.
@@ -113,7 +114,7 @@ namespace Qige
         // A small box movement may cover a new reference column without covering
         // any new on-screen cell. Remap by visible cell, not by the rank left after
         // removing occupied reference cells. Never do this on load or display change.
-        internal static void KeepLoosePositions(Layout before,Layout after,MonitorArea area,Size pixels)
+        internal static void KeepLoosePositions(Layout before,Layout after,MonitorArea area,Size pixels,bool autoArrange=false)
         {
             if(before.Columns!=after.Columns || before.Rows!=after.Rows || before.CellWidth!=after.CellWidth)return;
             if(before.Boxes.Count==after.Boxes.Count && before.Boxes.Zip(after.Boxes,
@@ -121,10 +122,10 @@ namespace Qige
             var previous=before.Slots.Where(s=>s.BoxId=="").ToDictionary(s=>s.Key,Layout.Keys);
             var loose=after.Slots.Where(s=>s.BoxId=="").OrderBy(s=>s.Index).ToArray();
             if(previous.Count==0 || loose.Length==0)return;
-            var original=new IconGrid(before,area,pixels);
+            var original=new IconGrid(before,area,pixels,autoArrange);
             void Remap(bool keepPages)
             {
-                var target=new IconGrid(after,area,pixels,keepPages);
+                var target=new IconGrid(after,area,pixels,autoArrange,keepPages);
                 // A fallback to the reference grid changes the cell dimensions.
                 if(original.dx!=target.dx || original.dy!=target.dy)return;
                 var occupied=new HashSet<int>();

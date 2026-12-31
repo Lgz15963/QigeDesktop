@@ -186,7 +186,7 @@ namespace Qige
                 return wanted.Count==0;
             });
         }
-        internal static Result Capture(MonitorArea area,IEnumerable<Entry> live)
+        internal static Result Capture(MonitorArea area,IEnumerable<Entry> live,ViewState settings=null)
         {
             var origin=new Native.Point{X=area.X,Y=area.Y};
             var handle=Native.ShellList();
@@ -213,11 +213,18 @@ namespace Qige
                         if(id.StartsWith("::",StringComparison.Ordinal))id="shell:"+id;
                         if(!byPath.TryGetValue(id,out var match) || model.Find(match.Key)!=null)continue;
                         result.Recognized++;
-                        int x=point.X-origin.X+step.X/3,y=point.Y-origin.Y+step.Y/3;
+                        int x=point.X-origin.X,y=point.Y-origin.Y;
                         if(x<0 || y<0 || x>=area.Width || y>=area.Height)continue;
-                        int col=Math.Min(model.Columns-1,x/step.X),row=Math.Min(model.Rows-1,y/step.Y);
+                        int col=Math.Min(model.Columns-1,(x+step.X/3)/step.X),row=Math.Min(model.Rows-1,(y+step.Y/3)/step.Y);
                         int idx=model.At(col,row);
-                        if(occupied.Add(idx))model.Slots.Add(new Slot{Key=match.Key,Index=idx});
+                        if(!occupied.Add(idx))continue;
+                        var slot=new Slot{Key=match.Key,Index=idx};
+                        if(settings!=null && !settings.Auto && !settings.Align)
+                        {
+                            slot.OffsetX=Math.Min(1,(double)x/step.X-col);
+                            slot.OffsetY=Math.Min(1,(double)y/step.Y-row);
+                        }
+                        model.Slots.Add(slot);
                     }
                     finally
                     {

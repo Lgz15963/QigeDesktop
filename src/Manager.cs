@@ -61,13 +61,17 @@ namespace Qige
                 {
                     try
                     {
-                        var original=ExplorerLayout.Capture(Area,Live.Values);
+                        var original=ExplorerLayout.Capture(Area,Live.Values,View);
                         if(original!=null && original.Recognized>0)
+                        {
                             Data.History.Add(new Snapshot{Name="Windows 桌面（首次导入）",CreatedUtc=DateTime.UtcNow,Layout=original.Layout});
+                            Data.Current=original.Layout.Copy();
+                        }
                     }
                     catch(Exception e){Storage.Log(e);}
                 }
                 Data.Current.Organize(Live.Values,false);
+                if(View.Auto)Data.Current.ArrangeLoose(Live);
                 if(!Demo)Store.Write(Data);
             }
             else
@@ -257,7 +261,7 @@ namespace Qige
             bool same=list==viewList;
             viewList=list;
             string[] sorted=null;
-            if(same && next.Sort!=null && next.Sort!=View.Sort)
+            if(same && ((!View.Auto && next.Auto) || (next.Sort!=null && next.Sort!=View.Sort)))
             {
                 try {sorted=ExplorerLayout.OrderedPaths();}
                 catch(Exception ex) when(ex is System.Runtime.InteropServices.COMException ||
@@ -332,7 +336,7 @@ namespace Qige
                 update(Data.Current);
                 if(preservePositions)
                 {
-                    IconGrid.KeepLoosePositions(before,Data.Current,Area,Pitch);
+                    IconGrid.KeepLoosePositions(before,Data.Current,Area,Pitch,View.Auto);
                     if(View.Auto && LooseItemsChanged(before,Data.Current))Data.Current.ArrangeLoose(Live);
                 }
                 Data.Current.Validate();
@@ -366,7 +370,7 @@ namespace Qige
         internal void Organize()
         {
             RefreshFiles(false);ResetView();
-            Change(m=>m.Organize(Live.Values,Data.GroupApps),"已按类型整理，手动格子保持不变",preservePositions:false);
+            Change(m=>m.Organize(Live.Values,Data.GroupApps),"已按类型整理，手动格子保持不变");
         }
         internal void Create(IEnumerable<string> keys=null,int? x=null,int? y=null,Board source=null)
         {

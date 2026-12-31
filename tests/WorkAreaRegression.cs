@@ -24,6 +24,31 @@ namespace Qige
         static bool PixelNear(double value,double expected)=>Math.Abs(value-expected)<.01;
         static void WorkAreaRegression()
         {
+            var native=Layout.Create(1600,952);
+            native.Place(new[]{"z"},"",2);
+            native.Place(new[]{"a"},"",6);
+            native.Find("z").OffsetY=.24;
+            native.Find("a").Edge=DesktopEdge.Right;
+            var files=new[]{Fake("a"),Fake("doc",Kind.Document),Fake("z"),Fake("new Z"),Fake("new A")};
+            var original=Json(native.Slots);
+            native.Organize(files,false);
+            Check(original==Json(native.Slots.Where(s=>s.Key=="z" || s.Key=="a").ToList()) &&
+                native.Find("doc").BoxId!="" && native.Find("new Z").Index<native.Find("new A").Index,
+                "organizing a group re-sorted or reset ungrouped desktop icons");
+            native.Organize(files,false);
+            Check(native.Find("z").Index==2 && native.Find("a").Index==6 && native.Find("z").OffsetY==.24,
+                "repeated organize moved ungrouped icons");
+            native.Validate();
+            var taller=new MonitorArea{Width=3200,Height=1904,Dpi=192};
+            var oldDesktop=Layout.Create(1408,752);
+            oldDesktop.Place(Enumerable.Range(0,20).Select(n=>"item"+n),"");
+            var manualView=new IconGrid(oldDesktop,taller,new Size(152,204),false);
+            var autoView=new IconGrid(oldDesktop,taller,new Size(152,204),true);
+            Check(manualView.Locate(8,0,out var manual) && PixelNear(manual.Left*manualView.Scale,152) && manual.Top==0,
+                "manual placement moved on taller screen");
+            Check(autoView.Locate(8,0,out var lastRow) && lastRow.Left==0 && PixelNear(lastRow.Top*autoView.Scale,8*204) &&
+                autoView.Locate(9,0,out var wrapped) && wrapped.Top==0 && PixelNear(wrapped.Left*autoView.Scale,152),
+                "automatic view left a complete Windows row unused");
             var model=ReferenceGrid();
             model.Place(new[]{"old"},"",39);
             var initial=Json(model);
@@ -101,6 +126,7 @@ namespace Qige
 
         static void WorkAreaViewRegression(string dir)
         {
+            NativeSizeRegression(dir);
             var entry=new Entry{Key="icon",Label="icon",Path=Integration.Exe,Kind=Kind.App};
             using(var manager=new Manager(new Storage(dir),WorkAreas[0],new[]{entry}))
             {
@@ -144,7 +170,7 @@ namespace Qige
                     copy.Validate();
                     if(mode!=0)
                     {
-                        var saved=new IconGrid(copy,area,manager.Pitch);
+                        var saved=new IconGrid(copy,area,manager.Pitch,manager.View.Auto);
                         Check(saved.Locate(copy.Find(entry.Key),0,out var pos) && PixelNear(pos.Bottom,saved.Height),
                             "edge lost on reload with snapping enabled");
                     }
@@ -167,6 +193,61 @@ namespace Qige
                 }
             }
             Console.WriteLine("PASS  WPF bottom edge, drag preview, commit, restore and undo, free/snap/automatic modes");
+        }
+
+        static void NativeSizeRegression(string dir)
+        {
+            var items=Enumerable.Range(0,23).Select(i=>new Entry{Key="app"+i,Label="Desktop icon long filename "+i,
+                Path=Integration.Exe,Kind=Kind.App}).ToArray();
+            using(var manager=new Manager(new Storage(dir),WorkAreas[0],items))
+            {
+                var screenshot=new MonitorArea{Width=3200,Height=1904,Dpi=192};
+                foreach(var area in new[]{screenshot,WorkAreas[0],WorkAreas[1],WorkAreas[3],WorkAreas[6]})
+                foreach(int size in new[]{32,48,96})
+                {
+                    manager.Area=area;
+                    manager.View=new ExplorerLayout.ViewState{Size=size,Align=true};
+                    double dpi=area.Dpi/96.0;
+                    int px=(int)Math.Round(size*dpi);
+                    int x=(int)Math.Round((size+28)*dpi),y=(int)Math.Round((size+54)*dpi);
+                    manager.SystemSpacing=new IconSpacing{Horizontal=x,Vertical=y};
+                    var model=manager.Data.Current=ReferenceGrid();
+                    var group=model.Add("test",5,5,13,0);
+                    model.Place(items.Take(10).Select(e=>e.Key),"");
+                    model.Place(items.Skip(10).Select(e=>e.Key),group.Id);
+                    var baseline=Json(model);
+                    var board=new Board(manager);
+                    var screen=new Size(area.DipWidth,area.DipHeight);
+                    void Arrange(){board.Measure(screen);board.Arrange(new Rect(screen));board.UpdateLayout();}
+                    Arrange();
+                    Rect Icon(int i)
+                    {
+                        var tile=Walk<Border>(board).Single(t=>t.Tag==items[i]);
+                        var image=Walk<Image>(tile).Single();
+                        return image.TransformToAncestor(board).TransformBounds(new Rect(image.RenderSize));
+                    }
+                    Check(PixelNear(Icon(0).Width*dpi,px) && PixelNear(Icon(10).Width*dpi,px),
+                        $"Explorer and default group image size mismatch on {area.Width} at {area.Dpi} DPI for {size}");
+                    if(area.Width==3200 && size==48)
+                    {
+                        Check(PixelNear((Icon(1).Y-Icon(0).Y)*dpi,204) &&
+                              PixelNear((Icon(9).X-Icon(0).X)*dpi,152) && PixelNear(Icon(9).Y,Icon(0).Y),
+                              "loose Windows pitch compressed or forced extra row");
+                        group.H=3.55;
+                        board.Draw();Arrange();
+                        var row=(Icon(15).Y-Icon(10).Y)*dpi;
+                        Check(row<204 && row>=180 && PixelNear(Icon(10).Width*dpi,96),
+                            "group did not fit the extra row or shrank its icon");
+                        manager.Data.Spacing.Vertical=y;
+                        board.Draw();Arrange();
+                        Check(PixelNear((Icon(15).Y-Icon(10).Y)*dpi,204),"custom group pitch was overridden");
+                        manager.Data.Spacing.Vertical=0;
+                        group.H=5;
+                    }
+                    Check(baseline==Json(model),"rendering changed the saved layout");
+                }
+            }
+            Console.WriteLine("PASS  native icon sizes, Windows desktop pitch, group rows and custom spacing at 100-200% DPI");
         }
     }
 }
