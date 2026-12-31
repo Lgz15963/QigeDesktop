@@ -210,6 +210,7 @@ namespace Qige
             var legacy=new JavaScriptSerializer().Deserialize<State>(Json(new { Current=original }));
             legacy.Validate();
             Check(!legacy.HardwareAcceleration,"upgrading an old profile should default to low memory rendering");
+            Check(!legacy.HideShortcutArrows,"old profiles must keep their shortcut arrows");
             var system=new IconSpacing{Horizontal=115,Vertical=147};
             Check(legacy.Spacing.Resolve(system)==new Size(115,147),"legacy layout must follow Explorer");
             legacy.Spacing=null;legacy.Validate();
@@ -217,6 +218,7 @@ namespace Qige
             Check(legacy.Spacing.Resolve(system)==new Size(115,147),"invalid spacing fallback");
             data.Spacing.Horizontal=132;
             data.HardwareAcceleration=true;
+            data.HideShortcutArrows=true;
             Check(legacy.Monitor.Enabled && legacy.Monitor.Position==BarSide.Tray &&
                 legacy.Monitor.Cells.SequenceEqual(new[]{Metric.Upload,Metric.Memory,Metric.Download,Metric.Cpu}),"legacy taskbar defaults");
             data.Monitor.Select(0,Metric.Cpu);
@@ -234,6 +236,7 @@ namespace Qige
             Check(File.ReadAllText(store.FileName+".bak")==previous,"concurrent reader broke atomic layout backup");
             data=store.Load();Check(snapshot==Json(data.History[0].Layout),"saved layout unexpectedly mutated");
             Check(data.HardwareAcceleration,"rendering preference not persisted");
+            Check(data.HideShortcutArrows,"shortcut arrow preference not persisted");
             Check(data.Spacing.Resolve(system)==new Size(132,147),"independent spacing not persisted");
             Check(!data.Monitor.Enabled && data.Monitor.Position==BarSide.Center &&
                 data.Monitor.Cells.SequenceEqual(new[]{Metric.Cpu,Metric.Empty,Metric.Download,Metric.Upload}),"taskbar settings roundtrip");
@@ -586,6 +589,30 @@ namespace Qige
             owner.Demo=false;
             try
             {
+                void Arrows(Window w,bool hidden,string action)
+                {
+                    var check=Walk<CheckBox>(w).Single(c=>(c.Content as string)?.Trim()=="隐藏快捷方式小箭头");
+                    Check(check.IsEnabled && check.IsVisible && check.IsChecked==hidden && owner.HideShortcutArrows==hidden,
+                        "initial shortcut checkbox state");
+                    if(!hidden && action=="取消")Render((FrameworkElement)w.Content,"shortcut-settings.png",1.5);
+                    check.IsChecked=!hidden;
+                    Check(owner.HideShortcutArrows!=hidden && owner.Data.HideShortcutArrows==hidden,
+                        "arrow preview must immediately apply without changing the stored preference");
+                    owner.Store.Write(owner.Data);
+                    Check(owner.Store.Load().HideShortcutArrows==hidden,"a layout write committed the preview");
+                    if(action==null){w.Close();return;}
+                    Walk<Button>(w).Single(b=>System.Windows.Automation.AutomationProperties.GetName(b)==action)
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                Inspect(owner.Settings,w=>Arrows(w,false,"取消"));
+                Check(!owner.HideShortcutArrows && !owner.Store.Load().HideShortcutArrows,"cancel kept the arrow preview");
+                Inspect(owner.Settings,w=>Arrows(w,false,"保存"));
+                Check(owner.HideShortcutArrows && owner.Store.Load().HideShortcutArrows,"checkbox preference lost");
+                Inspect(owner.Settings,w=>Arrows(w,true,null));
+                Check(owner.HideShortcutArrows && owner.Store.Load().HideShortcutArrows,"closing changed the saved choice");
+                Inspect(owner.Settings,w=>Arrows(w,true,"保存"));
+                Check(!owner.HideShortcutArrows && !owner.Store.Load().HideShortcutArrows &&
+                    Json(owner.Data.Current)==beforeSettings,"restoring arrows changed the layout");
                 void ChangeSpacing(Window w,string action)
                 {
                     void Click(string label)=>Walk<Button>(w).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)==label)
@@ -928,6 +955,7 @@ namespace Qige
             Check(!Catalog.RunningInSession(new[]{Guid.NewGuid().ToString("N")+".exe"}),"false positive process match");
             RenderOptions.ProcessRenderMode=RenderMode.SoftwareOnly;
             var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};Ui.Init(app);
+            ShortcutArrowRegression(dir);
             WorkAreaViewRegression(dir);
             SelectionRegression(dir);
             MeterTest();

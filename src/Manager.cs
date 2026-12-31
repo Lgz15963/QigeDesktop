@@ -292,6 +292,16 @@ namespace Qige
         {
             ResetView();Paint();
         }
+        bool? arrowPreview;
+        internal bool HideShortcutArrows=>arrowPreview??Data.HideShortcutArrows;
+        internal void PreviewShortcutArrows(bool? hidden)
+        {
+            // A desktop refresh can persist a layout while Settings is open.
+            // Keep the preview out of that write until the user saves.
+            bool previous=HideShortcutArrows;
+            arrowPreview=hidden;
+            if(previous!=HideShortcutArrows && !Exiting)Paint();
+        }
         bool Persist()
         {
             if(Demo)return true;

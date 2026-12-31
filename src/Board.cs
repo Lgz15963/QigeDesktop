@@ -256,7 +256,7 @@ namespace Qige
                 Background=Brushes.Transparent,ToolTip=entry.Label+"\n"+entry.Path,ClipToBounds=true};
             var body=new StackPanel{Orientation=list?Orientation.Horizontal:Orientation.Vertical,
                 Margin=list?new Thickness(6,0,6,0):new Thickness(1,6*factor,1,0),VerticalAlignment=list?VerticalAlignment.Center:VerticalAlignment.Top};
-            var icon=Catalog.DesktopIcon(entry,size*GridSpacing.Scale);
+            var icon=Catalog.DesktopIcon(entry,size*GridSpacing.Scale,owner.HideShortcutArrows);
             if(icon!=null)
             {
                 body.Children.Add(TileImage(icon,size));
@@ -394,7 +394,8 @@ namespace Qige
             }
             if(pressed==null || (itemDrag==null && (e.GetPosition(this)-down).Length<3))return;
             if(HandOffDrag())return;
-            if(itemDrag==null)itemDrag=new ItemDrag(this,Catalog.DesktopIcon(owner.Live[pressed],iconSize*GridSpacing.Scale),iconSize,iconOffset);
+            if(itemDrag==null)itemDrag=new ItemDrag(this,Catalog.DesktopIcon(owner.Live[pressed],iconSize*GridSpacing.Scale,
+                owner.HideShortcutArrows),iconSize,iconOffset);
             itemDrag.Move(e.GetPosition(canvas));
         }
 

@@ -177,7 +177,9 @@ namespace Qige
             AddPage("图标间距","\uECA5",spacing);
             AddPage("任务栏监控","\uE9D9",taskbar);
             Tab(body);
-            root.Children.Add(tabs);root.Children.Add(pages);
+            root.Children.Add(tabs);
+            root.Children.Add(new ScrollViewer{Content=pages,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,MaxHeight=Math.Max(170,manager.Area.DipHeight-196)});
             CheckBox Option(string label,bool on,string detail)
             {
                 var box=new CheckBox{IsChecked=on,Content="  "+label,IsEnabled=!manager.Demo};
@@ -191,6 +193,10 @@ namespace Qige
                 "Windows 11 默认使用短菜单。在「显示更多选项」里找到栖格桌面整理，也可按住 Shift 点右键。");
             var verb=Option("在系统桌面右键添加「新建格子」",Integration.Verb,"暂停整理时仍可使用。Windows 11 下可在「显示更多选项」中找到。");
             var apps=Option("一键整理时，将应用放入格子",manager.Data.GroupApps,"关闭时，应用和快捷方式排列在左侧。");
+            var arrows=Option("隐藏快捷方式小箭头",manager.Data.HideShortcutArrows,"勾选后立即预览，桌面和格子同时生效。");
+            arrows.Checked+=(s,e)=>manager.PreviewShortcutArrows(true);
+            arrows.Unchecked+=(s,e)=>manager.PreviewShortcutArrows(false);
+            w.Closed+=(s,e)=>manager.PreviewShortcutArrows(null);
             var accelerated=Option("硬件加速",manager.Data.HardwareAcceleration,"默认关闭以节省内存。拖动不流畅时可开启，重启栖格后生效。");
             body.Children.Add(new Separator{Margin=new Thickness(0,7,0,16)});
             var monitor=Ui.Row();monitor.Append(Ui.Glyph("\uE72E",16,Ui.Blue));monitor.Append(Ui.Text("仅使用主屏",14,Ui.Ink,true));
@@ -212,6 +218,7 @@ namespace Qige
                     var oldSpacing=manager.Data.Spacing;
                     bool oldRenderer=manager.Data.HardwareAcceleration;
                     bool oldClassic=manager.Data.ClassicDesktopMenu;
+                    bool oldArrows=manager.Data.HideShortcutArrows;
                     try
                     {
                         if((startup.IsChecked==true)!=beforeStartup)Integration.SetStartup(startup.IsChecked==true);
@@ -219,6 +226,7 @@ namespace Qige
                         manager.Data.GroupApps=apps.IsChecked==true;manager.Data.Monitor=taskbar.Draft.Copy();
                         manager.Data.HardwareAcceleration=accelerated.IsChecked==true;
                         manager.Data.ClassicDesktopMenu=classic.IsChecked==true;
+                        manager.Data.HideShortcutArrows=arrows.IsChecked==true;
                         manager.Data.Spacing=draft;
                         manager.Store.Write(manager.Data);
                     }
@@ -227,6 +235,7 @@ namespace Qige
                         manager.Data.GroupApps=old;manager.Data.Monitor=prior;
                         manager.Data.HardwareAcceleration=oldRenderer;
                         manager.Data.ClassicDesktopMenu=oldClassic;
+                        manager.Data.HideShortcutArrows=oldArrows;
                         manager.Data.Spacing=oldSpacing;
                         try { if(Integration.Startup!=beforeStartup)Integration.SetStartup(beforeStartup);
                             if(Integration.Verb!=beforeVerb)Integration.SetVerb(beforeVerb); }catch(Exception err){Storage.Log(err);}

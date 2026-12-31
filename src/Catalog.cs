@@ -233,9 +233,20 @@ namespace Qige
         static extern int SHParseDisplayName(string name,IntPtr context,out IntPtr pidl,uint flags,out uint attrs);
         [DllImport("user32.dll")]static extern bool DestroyIcon(IntPtr icon);
         // SHIL_EXTRALARGE follows Windows icon scaling (72 physical pixels at 150%).
-        // Preserve the overlay returned for this particular shell item, including shortcut arrows.
-        const int ExtraLarge=2, Jumbo=4, Transparent=1;
+        const int Large=0, ExtraLarge=2, Jumbo=4, Transparent=1;
         const uint Pidl=0x8, AddOverlays=0x20, OverlayIndex=0x40, FileIcon=0x100, SystemIconIndex=0x4000;
+        [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
+        static extern int SHGetIconOverlayIndex(string path,int index);
+        const int LinkOverlayId=0x0FFFFFFE; // IDO_SHGIOI_LINK
+        static readonly Lazy<int> LinkOverlay=new Lazy<int>(()=>SHGetIconOverlayIndex(null,LinkOverlayId));
+        // The shell owns the overlay slot numbers. Leave sync, sharing and
+        // other badges intact, even on files whose name ends in .lnk.
+        internal static int DisplayIndex(int shellIndex,bool hideShortcutArrows)
+        {
+            int overlay=(int)((uint)shellIndex>>24);
+            return hideShortcutArrows && overlay!=0 && overlay==LinkOverlay.Value
+                ?shellIndex&0xffffff:shellIndex;
+        }
         [ComImport,Guid("46EB5926-582E-4017-9FDF-E8998DAA0950"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IImageList
         {
@@ -271,14 +282,15 @@ namespace Qige
             var copy=BitmapSource.Create(size,size,96,96,PixelFormats.Pbgra32,null,scratch,stride);
             copy.Freeze();return copy;
         }
-        static BitmapSource LargeIcon(int index,int size=0)
+        static BitmapSource StandardIcon(int index)=>ListIcon(index,ExtraLarge)??ListIcon(index,Large);
+        static BitmapSource ListIcon(int index,int listId,int size=0)
         {
             var iid=typeof(IImageList).GUID;
             IImageList list=null;
             IntPtr handle=IntPtr.Zero;
             try
             {
-                if(SHGetImageList(size==0?ExtraLarge:Jumbo,ref iid,out list)<0 || list==null)return null;
+                if(SHGetImageList(listId,ref iid,out list)<0 || list==null)return null;
                 int overlay=(int)((uint)index>>24);
                 if(overlay>15 || list.GetIcon(index&0xffffff,Transparent|(overlay<<8),out handle)<0 || handle==IntPtr.Zero)
                     return null;
@@ -294,7 +306,7 @@ namespace Qige
         sealed class IconSet
         {
             internal BitmapSource Standard,Large;
-            internal int Index,Requested;
+            internal int ShellIndex,Index,Requested;
             internal bool CanEnlarge;
         }
         static readonly Dictionary<string,IconSet> Icons=new Dictionary<string,IconSet>(Layout.Keys);
@@ -315,9 +327,9 @@ namespace Qige
                 LinkTargets[file]=(-1,link.target,link.folder);
             }
         }
-        internal static ImageSource DesktopIcon(Entry e,double pixels)
+        internal static ImageSource DesktopIcon(Entry e,double pixels,bool hideShortcutArrows=false)
         {
-            var normal=Icon(e);
+            var normal=Icon(e,hideShortcutArrows);
             if(normal==null || !Icons.TryGetValue(e.Path,out var cached) || !cached.CanEnlarge)return normal;
             if(pixels<=cached.Standard.PixelWidth+1)
             {
@@ -329,14 +341,28 @@ namespace Qige
             int size=(int)Math.Min(256,Math.Ceiling(pixels/32)*32);
             if(cached.Requested!=size)
             {
-                cached.Large=LargeIcon(cached.Index,size);
+                cached.Large=ListIcon(cached.Index,Jumbo,size);
                 cached.Requested=size;
             }
             return cached.Large??normal;
         }
-        internal static ImageSource Icon(Entry e)
+        internal static ImageSource Icon(Entry e)=>Icon(e,false);
+        static ImageSource Icon(Entry e,bool hideShortcutArrows)
         {
-            if(Icons.TryGetValue(e.Path,out var cached))return cached.Standard;
+            if(Icons.TryGetValue(e.Path,out var cached))
+            {
+                int wanted=DisplayIndex(cached.ShellIndex,hideShortcutArrows);
+                if(wanted==cached.Index || !cached.CanEnlarge)return cached.Standard;
+                // Reuse the shell index on toggle. Keep only the active variant
+                // and invalidate the enlarged image in the same operation.
+                var replacement=StandardIcon(wanted);
+                if(replacement!=null)
+                {
+                    cached.Index=wanted;cached.Standard=replacement;
+                    cached.Large=null;cached.Requested=0;
+                    return replacement;
+                }
+            }
             IntPtr pidl=IntPtr.Zero;
             FileInfo info=new FileInfo();
             try
@@ -344,14 +370,15 @@ namespace Qige
                 if(SHParseDisplayName(e.Path,IntPtr.Zero,out pidl,0,out _)<0 || pidl==IntPtr.Zero)return null;
                 uint bytes=(uint)Marshal.SizeOf(typeof(FileInfo));
                 var result=SHGetFileInfo(pidl,0,out info,bytes,Pidl|FileIcon|SystemIconIndex|OverlayIndex|AddOverlays);
-                var image=result!=IntPtr.Zero?LargeIcon(info.iconIndex):null;
+                int index=DisplayIndex(info.iconIndex,hideShortcutArrows);
+                var image=result!=IntPtr.Zero?StandardIcon(index):null;
                 if(image==null)
                 {
                     if(info.hIcon==IntPtr.Zero)SHGetFileInfo(pidl,0,out info,bytes,Pidl|FileIcon);
                     if(info.hIcon==IntPtr.Zero)return null;
                     image=CopyIcon(info.hIcon);
                 }
-                Icons[e.Path]=new IconSet{Standard=image,Index=info.iconIndex,CanEnlarge=result!=IntPtr.Zero};
+                Icons[e.Path]=new IconSet{Standard=image,ShellIndex=info.iconIndex,Index=index,CanEnlarge=result!=IntPtr.Zero};
                 return image;
             }
             catch(Exception) {}

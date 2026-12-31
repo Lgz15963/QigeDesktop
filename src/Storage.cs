@@ -19,6 +19,7 @@ namespace Qige
         public Layout Current { get; set; }
         public List<Snapshot> History { get; set; } = new List<Snapshot>();
         public bool GroupApps { get; set; }
+        public bool HideShortcutArrows { get; set; }
         public bool ClassicDesktopMenu { get; set; }
         public bool HardwareAcceleration { get; set; }
         public bool Enabled { get; set; }
