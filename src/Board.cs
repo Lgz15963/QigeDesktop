@@ -656,6 +656,8 @@ namespace Qige
             }
             frame.MouseEnter+=(s,e)=>Tools(true);
             frame.MouseLeave+=(s,e)=>Tools(false);
+            // A wheel over the header or padding must not turn the desktop page.
+            frame.MouseWheel+=(s,e)=>e.Handled=true;
             frame.MouseRightButtonUp+=(s,e)=>{if(EditingTitle)return;e.Handled=true;BoxMenu(box);};
             frame.MouseLeftButtonDown+=(s,e)=>{if(EditingTitle)return;selection.Clear();PaintSelection();Focus();e.Handled=true;};
             frame.Drop+=(s,e)=>CommitDrop(e,box,null);
@@ -668,20 +670,22 @@ namespace Qige
                 var scroller=new ScrollViewer{Margin=new Thickness(4,header,4,5),Content=content,
                     HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,CanContentScroll=false};
                 content.MouseLeftButtonDown+=(s,e)=>BeginSelection(e,boxId,scroller);
-                int across=1,count=0;
+                int across=1,usedSlots=0;
                 double tw=1,inset=0,pitch=box.List?27:GridSpacing.Y,th=pitch;
                 double imageSize=box.List?17:NativeIconSize*(box.Size==28?2.0/3:box.Size==46?4.0/3:1);
+                double iconRowHeight=imageSize+44; // Both caption lines and all frame and label insets.
                 var icons=new List<Tuple<int,Border>>();
                 if(boxSlots!=null)
                     foreach(var slot in boxSlots)
                     {
-                        count=Math.Max(count,slot.Index+1);
                         if(!owner.Live.TryGetValue(slot.Key,out var item))continue;
+                        // Keep gaps between icons, but never scroll to trailing reserved slots.
+                        usedSlots=Math.Max(usedSlots,slot.Index+1);
                         var tile=Tile(item,box.List?80:GridSpacing.X-1,th-1,imageSize,box.List);
                         icons.Add(Tuple.Create(slot.Index,tile));content.Children.Add(tile);
                     }
                 var hint=Ui.Text("拖入桌面图标",11.5,"#EFFFFFFF");
-                if(count==0)
+                if(usedSlots==0)
                 {
                     hint.Effect=HintShadow;hint.TextAlignment=TextAlignment.Center;
                     hint.IsHitTestVisible=false;content.Children.Add(hint);
@@ -693,12 +697,11 @@ namespace Qige
                     double previous=th;
                     th=pitch;
                     // Only the inside of an icon group may fit an extra row.
-                    // Reserve both caption lines and all frame and label insets.
                     if(!box.List && owner.Data.Spacing.Vertical==0)
                     {
                         int rows=(int)Math.Floor(room/pitch+Box.Eps);
                         double fitted=room/(rows+1);
-                        if(count>rows*across && fitted>=imageSize+44)th=fitted;
+                        if(usedSlots>rows*across && fitted>=iconRowHeight)th=fitted;
                     }
                     if(content.Width!=available || previous!=th)
                     {
@@ -711,8 +714,11 @@ namespace Qige
                         }
                         content.Width=available;
                     }
-                    content.Height=Math.Max(room,Math.Ceiling((double)count/across)*th);
-                    if(count==0){hint.Width=available;Canvas.SetTop(hint,Math.Max(0,content.Height/2-10));}
+                    // The last icon needs its caption, not the gap before another row.
+                    double lastRowHeight=box.List?th:Math.Min(th,iconRowHeight);
+                    double extent=usedSlots==0?0:((usedSlots-1)/across)*th+lastRowHeight;
+                    content.Height=Math.Max(room,extent);
+                    if(usedSlots==0){hint.Width=available;Canvas.SetTop(hint,Math.Max(0,content.Height/2-10));}
                 };
                 int Index(Point p)=>(int)(p.Y/th)*across+Math.Max(0,Math.Min(across-1,(int)((p.X-inset)/tw)));
                 targets[box.Id]=pt=>{
@@ -724,14 +730,15 @@ namespace Qige
                 inner.Children.Add(scroller);
                 if(scroll.TryGetValue(box.Id,out var offset))scroller.ScrollToVerticalOffset(offset);
                 scroller.PreviewMouseWheel+=(s,e)=>{
-                    if(rubber!=null){e.Handled=true;return;}
-                    scroller.ScrollToVerticalOffset(scroller.VerticalOffset+(e.Delta>0?-th:th));e.Handled=true;};
+                    e.Handled=true;
+                    if(rubber!=null || e.Delta==0 || scroller.ScrollableHeight<=2)return;
+                    scroller.ScrollToVerticalOffset(scroller.VerticalOffset+(e.Delta>0?-th:th));};
                 var marker=new Border{Width=3,CornerRadius=new CornerRadius(2),Background=Ui.B("#AFFFFFFF"),
                     HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,Visibility=Visibility.Collapsed,IsHitTestVisible=false};
                 scroller.ScrollChanged+=(s,e)=>{
-                    scroll[box.Id]=scroller.VerticalOffset;
                     marker.Visibility=scroller.ScrollableHeight>2?Visibility.Visible:Visibility.Collapsed;
-                    if(scroller.ScrollableHeight<=2)return;
+                    if(scroller.ScrollableHeight<=2){scroll.Remove(box.Id);return;}
+                    scroll[box.Id]=scroller.VerticalOffset;
                     marker.Height=Math.Max(14,scroller.ViewportHeight*scroller.ViewportHeight/scroller.ExtentHeight);
                     marker.Margin=new Thickness(0,header+(scroller.ViewportHeight-marker.Height)*scroller.VerticalOffset/scroller.ScrollableHeight,2,0);
                 };

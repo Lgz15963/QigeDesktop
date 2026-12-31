@@ -956,6 +956,7 @@ namespace Qige
             RenderOptions.ProcessRenderMode=RenderMode.SoftwareOnly;
             var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};Ui.Init(app);
             ShortcutArrowRegression(dir);
+            GroupScrollRegression(dir);
             WorkAreaViewRegression(dir);
             SelectionRegression(dir);
             MeterTest();
