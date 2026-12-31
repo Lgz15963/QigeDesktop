@@ -55,8 +55,10 @@ namespace Qige
                 return false;
             }
         }
+        const string RecycleBinId="{645FF040-5081-101B-9F08-00AA002F954E}";
+        internal const string RecycleBinKey="shell:"+RecycleBinId;
         static readonly string[] Special = {
-            "{645FF040-5081-101B-9F08-00AA002F954E}", "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            RecycleBinId, "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
             "{59031a47-3f72-44a7-89c5-5595fe6b30ee}", "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}",
             "{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}" };
         static readonly string[] Names = {"回收站","此电脑","用户文件","网络","控制面板"};
@@ -310,6 +312,29 @@ namespace Qige
             internal bool CanEnlarge;
         }
         static readonly Dictionary<string,IconSet> Icons=new Dictionary<string,IconSet>(Layout.Keys);
+        // Explorer changes the bin icon without touching any desktop file. Ask
+        // for its system image index only, without enumerating deleted files.
+        internal static int ShellIconIndex(string path)
+        {
+            IntPtr pidl=IntPtr.Zero;
+            try
+            {
+                if(SHParseDisplayName(path,IntPtr.Zero,out pidl,0,out _)<0 || pidl==IntPtr.Zero)return -1;
+                return SHGetFileInfo(pidl,0,out var info,(uint)Marshal.SizeOf(typeof(FileInfo)),Pidl|SystemIconIndex)
+                    ==IntPtr.Zero?-1:info.iconIndex;
+            }
+            catch(COMException){return -1;}
+            finally{if(pidl!=IntPtr.Zero)Marshal.FreeCoTaskMem(pidl);}
+        }
+        internal static bool UpdateRecycleBin(Entry bin,int index)
+        {
+            if(index<0 || !WindowsFiles.IsRecycleBin(bin) || !Icons.TryGetValue(bin.Path,out var cached) ||
+               (cached.ShellIndex&0xffffff)==index)return false;
+            var image=StandardIcon(index);
+            if(image==null)return false;
+            Icons[bin.Path]=new IconSet{Standard=image,ShellIndex=index,Index=index,CanEnlarge=true};
+            return true;
+        }
         internal static void Prune(IEnumerable<Entry> entries)
         {
             var paths=new HashSet<string>(entries.Select(e=>e.Path),Layout.Keys);

@@ -39,7 +39,7 @@ namespace Qige
         {
             var a=settings.Cells[col];var b=settings.Cells[col+2];
             if(a==Metric.Empty && b==Metric.Empty)return 0;
-            if(a==Metric.Upload || a==Metric.Download || b==Metric.Upload || b==Metric.Download)return 88;
+            if(a==Metric.Upload || a==Metric.Download || b==Metric.Upload || b==Metric.Download)return 78;
             return 61;
         }
         internal static double DesiredWidth(MonitorSettings settings)
@@ -134,7 +134,7 @@ namespace Qige
                         dc.DrawLine(arrowPen,tip,new Point(x,y-sign*5));
                         dc.DrawLine(arrowPen,tip,new Point(x-2.8,y+sign*2.3));
                         dc.DrawLine(arrowPen,tip,new Point(x+2.8,y+sign*2.3));
-                        Label(up?(shownUp??MeterReading.Rate(reading.Upload)):(shownDown??MeterReading.Rate(reading.Download)),start+13,y,12,width-14,false,true);
+                        Label(up?(shownUp??MeterReading.Rate(reading.Upload)):(shownDown??MeterReading.Rate(reading.Download)),start+13,y,12,width-19,false,true);
                     }
                     else
                     {

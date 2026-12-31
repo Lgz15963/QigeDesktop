@@ -663,7 +663,13 @@ namespace Qige
             Check(TaskbarMonitor.Locate(bar,occupied,236,BarSide.Tray).Right<1859,"monitor collision");
             Check(TaskbarMonitor.Locate(bar,occupied,236,BarSide.Apps).Left==884,"align by buttons");
             Check(TaskbarMonitor.Locate(bar,occupied,1120,BarSide.Tray).IsEmpty,"must not cover apps");
-            var face=new MeterFace{Width=157,Height=48};
+            double width=MeterFace.DesiredWidth(config);
+            Check(width==147,"compact network column");
+            var swapped=new MonitorSettings{Cells=new[]{Metric.Cpu,Metric.Upload,Metric.Memory,Metric.Download}};
+            Check(MeterFace.DesiredWidth(swapped)==width,"column order changed meter width");
+            swapped.Select(1,Metric.Empty);swapped.Select(3,Metric.Empty);
+            Check(MeterFace.DesiredWidth(swapped)==69,"usage-only column width changed");
+            var face=new MeterFace{Width=width,Height=48};
             var preview=new Border{Background=Ui.B("#20242C"),Padding=new Thickness(4,0,4,0),Child=face};
             var sampleReading=new MeterReading{Cpu=29,Memory=53,Upload=8991,Download=9759};
             Check(face.Update(config,sampleReading,true),"initial meter render");
@@ -675,7 +681,7 @@ namespace Qige
             config.Select(0,Metric.Upload);
             Check(face.Update(config,sampleReading,true),"restore default cells");
             Check(ReferenceEquals(Ui.B("#20242C"),Ui.B("#20242c")) && Ui.B("#20242C").IsFrozen && Ui.Shadow().IsFrozen,"frozen cached UI resources");
-            preview.Measure(new Size(165,48));preview.Arrange(new Rect(0,0,165,48));preview.UpdateLayout();
+            preview.Measure(new Size(width+8,48));preview.Arrange(new Rect(0,0,width+8,48));preview.UpdateLayout();
             Render(preview,"meter.png",3);
             var first=sampler.Read();
             Thread.Sleep(450);
@@ -956,6 +962,7 @@ namespace Qige
             RenderOptions.ProcessRenderMode=RenderMode.SoftwareOnly;
             var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};Ui.Init(app);
             ShortcutArrowRegression(dir);
+            RecycleBinRegression(dir);
             GroupScrollRegression(dir);
             WorkAreaViewRegression(dir);
             SelectionRegression(dir);

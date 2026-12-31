@@ -45,7 +45,7 @@ namespace Qige
             return item;
         }
         internal static bool IsRecycleBin(Entry entry)=>entry?.Kind==Kind.System &&
-            Layout.Keys.Equals(entry.Key,"shell:{645FF040-5081-101B-9F08-00AA002F954E}");
+            Layout.Keys.Equals(entry.Key,Catalog.RecycleBinKey);
 
         internal static bool CanTransfer(IEnumerable<string> paths,string destination)
         {

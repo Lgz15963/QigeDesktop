@@ -241,6 +241,13 @@ namespace Qige
             return image;
         }
 
+        internal void RefreshRecycleBin(Entry bin)
+        {
+            if(tiles.TryGetValue(bin.Key,out var tile) && tile.Child is StackPanel body &&
+               body.Children[0] is Image image)
+                image.Source=Catalog.DesktopIcon(bin,image.Width*GridSpacing.Scale,owner.HideShortcutArrows);
+        }
+
         Border Tile(Entry entry,double w,double h,double size,bool list)
         {
             double factor=list?1:Math.Min(1,Math.Min(w/48,h/69));

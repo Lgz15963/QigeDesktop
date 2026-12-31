@@ -161,7 +161,21 @@ namespace Qige
             busy=true;
             try
             {
-                if(++ticks%4==0)
+                ++ticks;
+                // Changes from an Explorer window need not trigger a desktop watcher.
+                // Keep shell calls off the UI thread, and update just the bin in each view.
+                if((ticks%2==0 || Volatile.Read(ref dirty)!=0) && (Active || Panel!=null) &&
+                   Live.TryGetValue(Catalog.RecycleBinKey,out var bin))
+                {
+                    int index=await Task.Run(()=>Catalog.ShellIconIndex(bin.Path));
+                    if(Exiting)return;
+                    if(!Interacting && Catalog.UpdateRecycleBin(bin,index))
+                    {
+                        desktop?.RefreshRecycleBin(bin);
+                        Panel?.Preview.RefreshRecycleBin(bin);
+                    }
+                }
+                if(ticks%4==0)
                 {
                     var now=await Task.Run(()=>Catalog.TencentRunning());
                     if(Exiting)return;
